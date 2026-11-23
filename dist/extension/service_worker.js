@@ -498,13 +498,10 @@ function normalizeMigakuExtensionId(value) {
 }
 
 async function loadBridgeSettings() {
-    const stored = await chrome.storage.local.get({
-        migakuExtensionId: DEFAULT_MIGAKU_EXTENSION_ID,
-        bridgeEnabled: !0
-    });
     return {
-        migakuExtensionId: normalizeMigakuExtensionId(stored.migakuExtensionId) || DEFAULT_MIGAKU_EXTENSION_ID,
-        bridgeEnabled: !1 !== stored.bridgeEnabled
+        migakuExtensionId: normalizeMigakuExtensionId((await chrome.storage.local.get({
+            migakuExtensionId: DEFAULT_MIGAKU_EXTENSION_ID
+        })).migakuExtensionId) || DEFAULT_MIGAKU_EXTENSION_ID
     };
 }
 
@@ -701,6 +698,7 @@ async function checkUpstreamUpdate() {
                 }));
             }
         }
+        if (!isBridgeEnabled) return;
         version && isNewerVersion(version, currentVersion) ? chrome.action?.setBadgeText && (chrome.action.setBadgeText({
             text: "UP"
         }), chrome.action.setBadgeBackgroundColor({

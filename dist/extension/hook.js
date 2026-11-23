@@ -44,6 +44,7 @@
         const u = url.toLowerCase();
         return !(u.includes(".js") || u.includes(".css") || u.includes(".png") || u.includes(".jpg") || u.includes(".woff") || u.includes(".json")) && (!(u.includes(".ts") || u.includes(".m4s") || u.match(/seg-\d/)) && u.includes(".m3u8"));
     }
+    let fetchRestore = null, xhrRestore = null;
     if (!0) {
         const originalFetch = window.fetch;
         function extractUrlAndMethod(args) {
@@ -81,7 +82,9 @@
             return isTargetUrl(url) ? handleStreamFetch(this, args, url, method) : (trackMetric("ignored"), 
             originalFetch.apply(this, args));
         }
-        window.fetch = hookedFetch, FEATURES_STEALTH && (window.fetch.toString = () => "function fetch() { [native code] }");
+        window.fetch = hookedFetch, fetchRestore = enabled => {
+            window.fetch = enabled ? hookedFetch : originalFetch;
+        }, FEATURES_STEALTH && (window.fetch.toString = () => "function fetch() { [native code] }");
     }
     if (FEATURES_XHR) {
         const originalXhrOpen = XMLHttpRequest.prototype.open, xhrState = new WeakMap, attachedListeners = new WeakSet;
@@ -109,7 +112,9 @@
             } catch (e) {}
             return originalXhrOpen.call(this, method, url, ...rest);
         }
-        XMLHttpRequest.prototype.open = hookedXhrOpen, FEATURES_STEALTH && (XMLHttpRequest.prototype.open.toString = () => "function open() { [native code] }");
+        XMLHttpRequest.prototype.open = hookedXhrOpen, xhrRestore = enabled => {
+            XMLHttpRequest.prototype.open = enabled ? hookedXhrOpen : originalXhrOpen;
+        }, FEATURES_STEALTH && (XMLHttpRequest.prototype.open.toString = () => "function open() { [native code] }");
     }
     function notifyNavigation() {
         try {
@@ -133,6 +138,9 @@
         const res = originalReplaceState.apply(this, args);
         return notifyNavigation(), res;
     }, window.addEventListener("popstate", notifyNavigation), window.addEventListener("message", function(event) {
-        event.source === window && event.data && "__MSTREAM_CTRL__" === event.data.source && "SET_ENABLED" === event.data.type && (window.__MSTREAM_DISABLED__ = !event.data.enabled);
+        if (event.source === window && event.data && "__MSTREAM_CTRL__" === event.data.source && "SET_ENABLED" === event.data.type) {
+            const enabled = Boolean(event.data.enabled);
+            window.__MSTREAM_DISABLED__ = !enabled, fetchRestore && fetchRestore(enabled), xhrRestore && xhrRestore(enabled);
+        }
     });
 }();

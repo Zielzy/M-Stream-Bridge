@@ -30,12 +30,10 @@ const el = {
     openMigaku: document.getElementById("btn-open-migaku"),
     serverDot: document.getElementById("server-dot"),
     serverLine: document.getElementById("server-line"),
-    serverBadge: document.getElementById("server-badge"),
     toast: document.getElementById("toast"),
     viewMain: document.getElementById("view-main"),
     viewSettings: document.getElementById("view-settings"),
     btnToggleSettings: document.getElementById("btn-toggle-settings"),
-    btnSettingsBack: document.getElementById("btn-settings-back"),
     editionRadios: document.querySelectorAll('input[name="migaku-edition"]'),
     toggleBridge: document.getElementById("toggle-bridge"),
     toggleBridgeSettings: document.getElementById("toggle-bridge-settings")
@@ -53,9 +51,13 @@ function setStatus(ok, text) {
 }
 
 function setServerIndicator(online) {
-    el.serverLine && (el.serverLine.textContent = new URL(BRIDGE_ORIGIN).host), el.serverDot && el.serverDot.classList.toggle("online", online), 
-    el.serverBadge && (el.serverBadge.textContent = online ? "ONLINE" : "OFFLINE", el.serverBadge.classList.toggle("online", online), 
-    el.serverBadge.classList.toggle("offline", !online));
+    el.serverLine && (el.serverLine.textContent = new URL(BRIDGE_ORIGIN).host), el.serverDot && el.serverDot.classList.toggle("online", online);
+}
+
+function renderPausedUI() {
+    latestState = null, renderSeasonEpisode(null, null), el.pill && (el.pill.style.display = "none"), 
+    el.title && (el.title.textContent = "Bridge Paused"), el.url && (el.url.textContent = "Interception turned off"), 
+    setStatus(!1, "Bridge paused. Turn toggle ON to resume.");
 }
 
 function normalizePositiveInt(value) {
@@ -181,10 +183,7 @@ async function refreshState() {
         const stored = await chromeCallback(done => chrome.storage.local.get({
             bridgeEnabled: !0
         }, done));
-        if (!1 === stored?.bridgeEnabled) return el.serverBadge && (el.serverBadge.textContent = "PAUSED", 
-        el.serverBadge.className = "server-badge paused"), latestState = null, renderSeasonEpisode(null, null), 
-        el.pill && (el.pill.style.display = "none"), el.title && (el.title.textContent = "Bridge Paused"), 
-        el.url && (el.url.textContent = "Interception turned off"), void setStatus(!1, "Bridge paused. Turn toggle ON to resume.");
+        if (!1 === stored?.bridgeEnabled) return void renderPausedUI();
         setStatus(!0, "Verifying bridge connection..."), await fetchJsonWithRetry(`${BRIDGE_ORIGIN}/health`), 
         lastServerOnlineAt = Date.now(), setServerIndicator(!0);
         const data = await fetchJsonWithRetry(`${BRIDGE_ORIGIN}/api/current-stream`, 2), hasStream = Boolean(data?.has_stream);
@@ -225,10 +224,7 @@ async function initMasterToggle() {
         bridgeEnabled: !0
     }, done)), updateToggleUI = enabled => {
         el.toggleBridge && (el.toggleBridge.checked = enabled), el.toggleBridgeSettings && (el.toggleBridgeSettings.checked = enabled), 
-        enabled || (el.serverBadge && (el.serverBadge.textContent = "PAUSED", el.serverBadge.className = "server-badge paused"), 
-        latestState = null, renderSeasonEpisode(null, null), el.pill && (el.pill.style.display = "none"), 
-        el.title && (el.title.textContent = "Bridge Paused"), el.url && (el.url.textContent = "Interception turned off"), 
-        setStatus(!1, "Bridge paused. Turn toggle ON to resume."));
+        enabled || renderPausedUI();
     };
     updateToggleUI(!1 !== stored?.bridgeEnabled);
     const onToggleChange = async e => {
@@ -309,7 +305,11 @@ async function checkExtensionUpdate() {
         if (version && isNewerVersion(version, currentVersion)) {
             const banner = document.getElementById("update-banner"), verSpan = document.getElementById("update-ver"), link = document.getElementById("update-link");
             banner && verSpan && link && (verSpan.textContent = `v${version}`, link.href = downloadUrl, 
-            banner.style.display = "flex"), chrome.action?.setBadgeText && (chrome.action.setBadgeText({
+            banner.style.display = "flex");
+            const state = await chromeCallback(done => chrome.storage.local.get({
+                bridgeEnabled: !0
+            }, done));
+            !1 !== state?.bridgeEnabled && chrome.action?.setBadgeText && (chrome.action.setBadgeText({
                 text: "UP"
             }), chrome.action.setBadgeBackgroundColor({
                 color: "#7c3aed"

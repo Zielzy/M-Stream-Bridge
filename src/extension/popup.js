@@ -55,12 +55,10 @@ const el = {
   openMigaku: document.getElementById("btn-open-migaku"),
   serverDot: document.getElementById("server-dot"),
   serverLine: document.getElementById("server-line"),
-  serverBadge: document.getElementById("server-badge"),
   toast: document.getElementById("toast"),
   viewMain: document.getElementById("view-main"),
   viewSettings: document.getElementById("view-settings"),
   btnToggleSettings: document.getElementById("btn-toggle-settings"),
-  btnSettingsBack: document.getElementById("btn-settings-back"),
   editionRadios: document.querySelectorAll('input[name="migaku-edition"]'),
   toggleBridge: document.getElementById("toggle-bridge"),
   toggleBridgeSettings: document.getElementById("toggle-bridge-settings"),
@@ -104,10 +102,18 @@ function setServerIndicator(online) {
   if (el.serverDot) {
     el.serverDot.classList.toggle("online", online);
   }
-  if (!el.serverBadge) return;
-  el.serverBadge.textContent = online ? "ONLINE" : "OFFLINE";
-  el.serverBadge.classList.toggle("online", online);
-  el.serverBadge.classList.toggle("offline", !online);
+}
+
+/**
+ * Renders the paused UI state when media interception is turned off.
+ */
+function renderPausedUI() {
+  latestState = null;
+  renderSeasonEpisode(null, null);
+  if (el.pill) el.pill.style.display = "none";
+  if (el.title) el.title.textContent = "Bridge Paused";
+  if (el.url) el.url.textContent = "Interception turned off";
+  setStatus(false, "Bridge paused. Turn toggle ON to resume.");
 }
 
 /**
@@ -333,16 +339,7 @@ async function refreshState() {
   try {
     const stored = await chromeCallback((done) => chrome.storage.local.get({ bridgeEnabled: true }, done));
     if (stored?.bridgeEnabled === false) {
-      if (el.serverBadge) {
-        el.serverBadge.textContent = "PAUSED";
-        el.serverBadge.className = "server-badge paused";
-      }
-      latestState = null;
-      renderSeasonEpisode(null, null);
-      if (el.pill) el.pill.style.display = "none";
-      if (el.title) el.title.textContent = "Bridge Paused";
-      if (el.url) el.url.textContent = "Interception turned off";
-      setStatus(false, "Bridge paused. Turn toggle ON to resume.");
+      renderPausedUI();
       return;
     }
 
@@ -435,16 +432,7 @@ async function initMasterToggle() {
     if (el.toggleBridge) el.toggleBridge.checked = enabled;
     if (el.toggleBridgeSettings) el.toggleBridgeSettings.checked = enabled;
     if (!enabled) {
-      if (el.serverBadge) {
-        el.serverBadge.textContent = "PAUSED";
-        el.serverBadge.className = "server-badge paused";
-      }
-      latestState = null;
-      renderSeasonEpisode(null, null);
-      if (el.pill) el.pill.style.display = "none";
-      if (el.title) el.title.textContent = "Bridge Paused";
-      if (el.url) el.url.textContent = "Interception turned off";
-      setStatus(false, "Bridge paused. Turn toggle ON to resume.");
+      renderPausedUI();
     }
   };
 
@@ -575,7 +563,8 @@ async function checkExtensionUpdate() {
         link.href = downloadUrl;
         banner.style.display = "flex";
       }
-      if (chrome.action?.setBadgeText) {
+      const state = await chromeCallback((done) => chrome.storage.local.get({ bridgeEnabled: true }, done));
+      if (state?.bridgeEnabled !== false && chrome.action?.setBadgeText) {
         chrome.action.setBadgeText({ text: "UP" });
         chrome.action.setBadgeBackgroundColor({ color: "#7c3aed" });
       }

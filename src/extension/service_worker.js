@@ -907,13 +907,10 @@ function normalizeMigakuExtensionId(value) {
 async function loadBridgeSettings() {
   const stored = await chrome.storage.local.get({
     migakuExtensionId: DEFAULT_MIGAKU_EXTENSION_ID,
-    bridgeEnabled: true,
   });
   const migakuExtensionId = normalizeMigakuExtensionId(stored.migakuExtensionId) || DEFAULT_MIGAKU_EXTENSION_ID;
-  const bridgeEnabled = stored.bridgeEnabled !== false;
   return {
     migakuExtensionId,
-    bridgeEnabled,
   };
 }
 
@@ -1291,6 +1288,8 @@ async function checkUpstreamUpdate() {
         }
       }
     }
+
+    if (!isBridgeEnabled) return;
 
     if (version && isNewerVersion(version, currentVersion)) {
       if (chrome.action?.setBadgeText) {

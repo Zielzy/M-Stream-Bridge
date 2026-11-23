@@ -110,6 +110,9 @@
     return u.includes(".m3u8");
   }
 
+  let fetchRestore = null;
+  let xhrRestore = null;
+
   // ==========================================================================
   // 4. Hook: window.fetch
   // ==========================================================================
@@ -188,6 +191,7 @@
     }
 
     window.fetch = hookedFetch;
+    fetchRestore = (enabled) => { window.fetch = enabled ? hookedFetch : originalFetch; };
 
     // Stealth: Override toString to hide hook if enabled
     if (FEATURES.STEALTH) {
@@ -246,6 +250,7 @@
     }
 
     XMLHttpRequest.prototype.open = hookedXhrOpen;
+    xhrRestore = (enabled) => { XMLHttpRequest.prototype.open = enabled ? hookedXhrOpen : originalXhrOpen; };
 
     if (FEATURES.STEALTH) {
       XMLHttpRequest.prototype.open.toString = () => "function open() { [native code] }";
@@ -293,7 +298,10 @@
   window.addEventListener("message", function (event) {
     if (event.source !== window || !event.data || event.data.source !== "__MSTREAM_CTRL__") return;
     if (event.data.type === "SET_ENABLED") {
-      window.__MSTREAM_DISABLED__ = !event.data.enabled;
+      const enabled = Boolean(event.data.enabled);
+      window.__MSTREAM_DISABLED__ = !enabled;
+      if (fetchRestore) fetchRestore(enabled);
+      if (xhrRestore) xhrRestore(enabled);
     }
   });
 })();
