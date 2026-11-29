@@ -1,6 +1,6 @@
 # ==M-Stream Bridge==
 # @name        M-Stream Bridge
-# @version     3.2.0
+# @version     3.3.0
 # @author      Zielzy
 # @description Local bridge for non-DRM browser streams and Migaku Player.
 # @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -20,6 +20,7 @@ LOG_LEVEL: str = (os.environ.get('BRIDGE_LOG_LEVEL') or 'INFO').strip().upper()
 MAX_URL_HEADER_MAP: int = int(os.environ.get('BRIDGE_MAX_HEADER_MAP', '600'))
 MAX_URL_HEADER_MAP_PER_HOST: int = int(os.environ.get('BRIDGE_MAX_HEADER_MAP_PER_HOST', '200'))
 MAX_CAPTURE_CANDIDATES: int = 100
+MAX_CAPTURED_SUBTITLES: int = 100
 MAX_MANUAL_SUBTITLE_CANDIDATES: int = 200
 MAX_CAPTURE_TAB_META: int = 200
 CAPTURE_TAB_META_TTL_SEC: int = 30 * 60
@@ -29,11 +30,12 @@ SEGMENT_TRANSIENT_RETRY_ATTEMPTS: int = max(1, int(os.environ.get('BRIDGE_SEGMEN
 SEGMENT_TRANSIENT_RETRY_DELAY_SEC: float = max(0.05, float(os.environ.get('BRIDGE_SEGMENT_TRANSIENT_RETRY_DELAY_SEC', '0.50')))
 
 def get_initial_stream_state() -> dict[str, Any]:
-    return {'stream_url': None, 'stream_type': 'hls', 'm3u8_url': None, 'episode': None, 'season': None, 'detected_episode': None, 'referer': '', 'page_url': '', 'cookie': '', 'user_agent': '', 'origin': '', 'request_headers': {}, 'url_header_map': {}, 'hls_master_url': '', 'subtitle_url': '', 'subtitle_filename': '', 'title': 'Untitled Stream', 'display_title': '', 'title_candidates': [], 'updated_at': None, 'content_type': '', 'title_source': '', 'title_updated_at': 0.0}
+    return {'stream_url': None, 'stream_type': 'hls', 'm3u8_url': None, 'episode': None, 'season': None, 'detected_episode': None, 'referer': '', 'page_url': '', 'tab_id': -1, 'cookie': '', 'user_agent': '', 'origin': '', 'request_headers': {}, 'url_header_map': {}, 'hls_master_url': '', 'subtitle_url': '', 'subtitle_filename': '', 'title': 'Untitled Stream', 'display_title': '', 'title_candidates': [], 'updated_at': None, 'content_type': '', 'title_source': '', 'title_updated_at': 0.0}
 current_stream: dict[str, Any] = get_initial_stream_state()
 capture_tab_meta: dict[int, dict[str, Any]] = {}
 capture_active_state: dict[str, Any] = {'score': 0, 'url_key': '', 'tab_id': -1, 'updated_at': 0.0}
 capture_candidates: list[dict[str, Any]] = []
+captured_subtitles: list[dict[str, Any]] = []
 manual_subtitle_candidates: list[dict[str, Any]] = []
 manual_subtitle_pin: dict[str, str] = {'stream_key': '', 'filename': ''}
 srt_store: dict[str, str] = {'content': '', 'filename': 'subtitle.srt'}

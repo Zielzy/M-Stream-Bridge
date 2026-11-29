@@ -1,6 +1,6 @@
 // ==M-Stream Bridge==
 // @name        M-Stream Bridge
-// @version     3.2.0
+// @version     3.3.0
 // @author      Zielzy
 // @description Local bridge for non-DRM browser streams and Migaku Player.
 // @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -33,7 +33,7 @@ function updateThemeIcon(isDark) {
     }
 });
 
-const VERSION = "3.2.0", BRIDGE = window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:7000", $ = id => document.getElementById(id), logBox = $("logBox"), candidatesBox = $("candidatesBox"), manualResultsBox = $("manualResultsBox"), manualQuery = $("manualQuery");
+const VERSION = "3.3.0", BRIDGE = window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:7000", $ = id => document.getElementById(id), logBox = $("logBox"), candidatesBox = $("candidatesBox"), manualResultsBox = $("manualResultsBox"), manualQuery = $("manualQuery");
 
 let latestStream = null, toastTimer = null, logTotal = 0, manualQueryTouched = !1, candidatesRenderKey = "", logsFetchInFlight = !1, candidatesFetchInFlight = !1, streamFetchInFlight = !1, dashboardRefreshInFlight = !1, lastFetchedTitle = "", lastCoverUrl = "", lastBannerUrl = "";
 
@@ -144,11 +144,46 @@ function renderCandidates(items) {
     }
 }
 
-function renderManualSubtitles(items) {
-    manualResultsBox && (items && items.length ? manualResultsBox.innerHTML = items.map(item => {
+statusClockEl && (statusClockEl.textContent = initialTime);
+
+let capturedSubtitles = [], providerSubtitles = [], lastCapturedSubsKey = "";
+
+function renderSubtitleTracks() {
+    if (!manualResultsBox) return;
+    if (!capturedSubtitles.length && !providerSubtitles.length) return void (manualResultsBox.innerHTML = '<div class="manual-empty">No subtitle tracks yet.</div>');
+    const capturedHtml = capturedSubtitles.map(item => {
+        const label = escapeHtml(item.label || "Site Subtitle"), fmt = escapeHtml((item.format || "vtt").replace("hls_vtt", "HLS").toUpperCase()), lang = item.language ? `<span class="badge-ep">${escapeHtml(item.language.toUpperCase())}</span>` : "", activeCls = item.active ? " active" : "";
+        return `\n      <div id="captured-sub-${escapeHtml(item.id)}">\n        <div class="manual-item${activeCls}" onclick="useCapturedSubtitle('${escapeHtml(item.id)}')">\n          <div class="track-item-dot"></div>\n          <div class="track-item-info">\n            <div class="manual-title">${label}</div>\n            <div class="manual-meta">\n              <span class="badge-site">SITE</span>\n              <span class="badge-time">${fmt}</span>\n              ${lang}\n            </div>\n          </div>\n        </div>\n      </div>\n    `;
+    }).join(""), providerHtml = providerSubtitles.map(item => {
         const filename = escapeHtml((item.filename || "subtitle.srt").replace(/\.zip$/i, "")), entry = escapeHtml(item.entry_name || "Entry " + item.entry_id), season = item.season ? "S" + String(item.season).padStart(2, "0") : "", ep = item.episode ? "EP" + String(item.episode).padStart(2, "0") : "EP?";
         return `\n      <div id="manual-item-${escapeHtml(item.id)}">\n        <div class="manual-item" onclick="useManualSubtitle('${escapeHtml(item.id)}')">\n          <div class="track-item-dot"></div>\n          <div class="track-item-info">\n            <div class="manual-title">${filename}</div>\n            <div class="manual-meta">\n              ${season ? `<span class="badge-season">${escapeHtml(season)}</span>` : ""}\n              <span class="badge-ep">${escapeHtml(ep)}</span>\n              <span class="badge-entry">${entry}</span>\n            </div>\n          </div>\n        </div>\n      </div>\n    `;
-    }).join("") : manualResultsBox.innerHTML = '<div class="manual-empty">No subtitle files found.</div>');
+    }).join(""), divider = capturedSubtitles.length && providerSubtitles.length ? '<div class="subtitle-section-divider"></div>' : "";
+    manualResultsBox.innerHTML = capturedHtml + divider + providerHtml;
+}
+
+function renderManualSubtitles(items) {
+    providerSubtitles = Array.isArray(items) ? items : [], renderSubtitleTracks();
+}
+
+async function useCapturedSubtitle(id) {
+    try {
+        setManualFeedback("loading site subtitle...");
+        const r = await fetch(BRIDGE + "/api/captured-subtitles/use", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                id: id
+            }),
+            cache: "no-store"
+        }), d = await r.json();
+        if (!r.ok) throw new Error(d.message || "HTTP " + r.status);
+        setManualFeedback("subtitle selected: " + (d.filename || "subtitle.vtt"), "ok"), 
+        toast("Site subtitle selected"), lastCapturedSubsKey = "", await Promise.all([ fetchStream(), fetchLogs() ]);
+    } catch (e) {
+        setManualFeedback("load failed: " + e.message, "err");
+    }
 }
 
 function setManualFeedback(msg, type = "") {
@@ -169,7 +204,13 @@ async function searchSubtitles(provider) {
         btn && (btn.disabled = !0, btn.innerHTML = '<span class="spin"></span> Searching...'), 
         setManualFeedback(`searching ${providerName} files...`);
         try {
-            await clearManualSubtitles();
+            try {
+                await fetch(BRIDGE + "/api/jimaku/manual-clear", {
+                    method: "POST",
+                    cache: "no-store"
+                });
+            } catch {}
+            providerSubtitles = [];
             const r = await fetch(BRIDGE + endpoint, {
                 method: "POST",
                 headers: {
@@ -224,14 +265,32 @@ async function useManualSubtitle(id, sub_filename = null) {
 }
 
 async function clearManualSubtitles() {
+    if (providerSubtitles.length > 0) {
+        try {
+            await fetch(BRIDGE + "/api/jimaku/manual-clear", {
+                method: "POST",
+                cache: "no-store"
+            });
+        } catch {}
+        return providerSubtitles = [], renderSubtitleTracks(), void setManualFeedback("");
+    }
+    if (capturedSubtitles.length > 0) {
+        try {
+            await fetch(BRIDGE + "/api/captured-subtitles/clear", {
+                method: "POST",
+                cache: "no-store"
+            });
+        } catch {}
+        return capturedSubtitles = [], lastCapturedSubsKey = "", renderSubtitleTracks(), 
+        setManualFeedback(""), void toast("Captured subtitles cleared");
+    }
     try {
         await fetch(BRIDGE + "/api/jimaku/manual-clear", {
             method: "POST",
             cache: "no-store"
         });
     } catch {}
-    manualResultsBox && (manualResultsBox.innerHTML = '<div class="manual-empty">No manual subtitle search yet.</div>'), 
-    setManualFeedback("");
+    renderSubtitleTracks(), setManualFeedback("");
 }
 
 function syncOverviewLogHeight() {}
@@ -407,7 +466,10 @@ async function fetchStream() {
         try {
             const r = await fetch(BRIDGE + "/api/current-stream", {
                 cache: "no-store"
-            }), d = await r.json(), jimakuActive = d.jimaku_active, statJimaku = $("statJimaku");
+            }), d = await r.json(), incomingCapturedSubs = Array.isArray(d.captured_subtitles) ? d.captured_subtitles : [], nextCapturedKey = JSON.stringify(incomingCapturedSubs.map(x => [ x.id, x.label, x.language, x.format, x.active ]));
+            nextCapturedKey !== lastCapturedSubsKey && (lastCapturedSubsKey = nextCapturedKey, 
+            capturedSubtitles = incomingCapturedSubs, renderSubtitleTracks());
+            const jimakuActive = d.jimaku_active, statJimaku = $("statJimaku");
             statJimaku && (statJimaku.textContent = jimakuActive ? "active" : "inactive", statJimaku.className = jimakuActive ? "stat-v ok" : "stat-v warn");
             const workerStateStatus = $("statusWorkerState"), workerDotStatus = $("statusWorkerDot");
             if (workerStateStatus && (workerStateStatus.textContent = jimakuActive ? "active" : "inactive"), 
@@ -531,8 +593,6 @@ async function saveKey() {
     }
 }
 
-statusClockEl && (statusClockEl.textContent = initialTime);
-
 const shutdownModal = document.getElementById("shutdownModal"), shutdownCancel = document.getElementById("shutdownCancel"), shutdownConfirm = document.getElementById("shutdownConfirm"), btnShutdown = $("btnShutdown");
 
 function isNewerVersion(candidate, current) {
@@ -555,7 +615,7 @@ async function checkUpdate() {
         });
         if (!resp.ok) return;
         const data = await resp.json();
-        if (data && data.version && isNewerVersion(data.version, "3.2.0")) {
+        if (data && data.version && isNewerVersion(data.version, "3.3.0")) {
             const el = $("toast");
             el && (el.innerHTML = `Update v${data.version} available! <a href="${data.download_url || "https://github.com/Zielzy/M-Stream-Bridge/releases/latest"}" target="_blank" style="color: #a78bfa; text-decoration: underline; font-weight: bold; margin-left: 8px;">Get it</a>`, 
             el.classList.add("show"), clearTimeout(toastTimer), toastTimer = setTimeout(() => el.classList.remove("show"), 12e3));

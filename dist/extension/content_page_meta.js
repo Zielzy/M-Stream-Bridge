@@ -1,6 +1,6 @@
 // ==M-Stream Bridge==
 // @name        M-Stream Bridge
-// @version     3.2.0
+// @version     3.3.0
 // @author      Zielzy
 // @description Local bridge for non-DRM browser streams and Migaku Player.
 // @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -190,6 +190,7 @@
     }
     function sendMeta(force) {
         if (!bridgeEnabled) return;
+        scanDomSubtitleTracks();
         const meta = buildMeta(), key = JSON.stringify([ meta.page_url, meta.episode, meta.season, meta.title, meta.title_candidates, meta.has_video, meta.video_count ]);
         if (force || key !== lastSentKey) {
             lastSentKey = key;
@@ -216,6 +217,43 @@
         document.hidden || scheduleMeta(!1, 0);
     }), window.__MSTREAM_CAPTURED = [];
     let streamSendTimer = null;
+    const seenSubtitleKeys = new Set;
+    function forwardCapturedSubtitle(payload) {
+        if (bridgeEnabled && payload) try {
+            if (!chrome.runtime?.id) return;
+            chrome.runtime.sendMessage({
+                type: "bridge_capture_subtitle",
+                ...payload
+            }, () => {
+                chrome.runtime.lastError;
+            });
+        } catch (_err) {}
+    }
+    function scanDomSubtitleTracks() {
+        if (!bridgeEnabled) return;
+        const tracks = document.querySelectorAll("video track[src]");
+        for (const track of tracks) {
+            const kind = String(track.kind || "").toLowerCase();
+            if (kind && "subtitles" !== kind && "captions" !== kind) continue;
+            const src = String(track.src || track.getAttribute("src") || "").trim();
+            if (!src) continue;
+            const label = String(track.label || "").trim(), language = String(track.srclang || "").trim(), key = `${src}|${label}|${language}`;
+            seenSubtitleKeys.has(key) || (seenSubtitleKeys.add(key), src.startsWith("blob:") ? fetch(src).then(r => r.ok ? r.text() : "").then(text => {
+                !text || text.length < 10 || text.length > 5242880 || text.slice(0, 4096).includes("#xywh=") || forwardCapturedSubtitle({
+                    url: src,
+                    label: label,
+                    language: language,
+                    source: "dom",
+                    inline_content: text
+                });
+            }).catch(() => {}) : (src.startsWith("http://") || src.startsWith("https://")) && forwardCapturedSubtitle({
+                url: src,
+                label: label,
+                language: language,
+                source: "dom"
+            }));
+        }
+    }
     function sendBestStreamCandidate() {
         if (!bridgeEnabled || !window.__MSTREAM_CAPTURED.length) return;
         let best = window.__MSTREAM_CAPTURED[window.__MSTREAM_CAPTURED.length - 1], bestScore = -100;
@@ -247,8 +285,16 @@
         } catch (e) {}
     }
     window.addEventListener("message", function(event) {
-        if (event.source === window && event.data && "__MSTREAM__" === event.data.source && 1 === event.data.version) if ("NAV" !== event.data.type) {
-            if (("FETCH" === event.data.type || "XHR" === event.data.type) && event.data.payload) {
+        if (event.source === window && event.data && "__MSTREAM__" === event.data.source && 1 === event.data.version) {
+            if ("NAV" === event.data.type) return window.__MSTREAM_CAPTURED = [], void seenSubtitleKeys.clear();
+            if ("SUBTITLE" === event.data.type && event.data.payload?.url) forwardCapturedSubtitle({
+                url: event.data.payload.url,
+                source: "network"
+            }); else if ("SUBTITLE_HLS" === event.data.type && Array.isArray(event.data.payload?.tracks)) forwardCapturedSubtitle({
+                tracks: event.data.payload.tracks,
+                stream_url: event.data.payload.stream_url || "",
+                source: "hls"
+            }); else if (("FETCH" === event.data.type || "XHR" === event.data.type) && event.data.payload) {
                 const url = event.data.payload.url;
                 if (url.includes(".ts") || url.includes(".m4s")) return;
                 if (!window.__MSTREAM_CAPTURED.find(c => c.url === url)) {
@@ -260,7 +306,7 @@
                     }, 3e3);
                 }
             }
-        } else window.__MSTREAM_CAPTURED = [];
+        }
     }), document.addEventListener("play", function(event) {
         event.target && "VIDEO" === event.target.tagName && (streamSendTimer && clearTimeout(streamSendTimer), 
         streamSendTimer = setTimeout(() => {
@@ -382,7 +428,7 @@
                 passive: !0,
                 capture: !0
             }), new MutationObserver(() => {
-                if ("IDLE" !== mstreamBtnState) {
+                if (scanDomSubtitleTracks(), "IDLE" !== mstreamBtnState) {
                     const currentVideo = findActiveVideo();
                     currentVideo && currentVideo !== trackingVideo && (attachObservers(currentVideo), 
                     setButtonState("VISIBLE"));
@@ -397,6 +443,6 @@
     }
     "undefined" != typeof chrome && chrome.runtime && chrome.runtime.onMessage && chrome.runtime.onMessage.addListener(message => {
         message && "bridge_force_meta_update" === message.type && (window.__MSTREAM_CAPTURED = [], 
-        streamSendTimer && clearTimeout(streamSendTimer), sendMeta(!0));
+        streamSendTimer && clearTimeout(streamSendTimer), sendMeta(!0), scanDomSubtitleTracks());
     });
 }();

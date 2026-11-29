@@ -1,6 +1,6 @@
 // ==M-Stream Bridge==
 // @name        M-Stream Bridge
-// @version     3.2.0
+// @version     3.3.0
 // @author      Zielzy
 // @description Local bridge for non-DRM browser streams and Migaku Player.
 // @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -13,7 +13,7 @@ self.addEventListener("install", () => {
 
 import "./shared/utils.js";
 
-const {parseEpisodeFromText: parseEpisodeFromText, parseSeasonFromText: parseSeasonFromText, extractEpisodeFromUrl: extractEpisodeFromUrl} = globalThis.BridgeUtils, BRIDGE_ORIGIN = "http://127.0.0.1:7000", CAPTURE_ENDPOINT = `${BRIDGE_ORIGIN}/capture-request`, CAPTURE_EVENT_ENDPOINT = `${BRIDGE_ORIGIN}/capture-event`, SET_STREAM_ENDPOINT = `${BRIDGE_ORIGIN}/set-stream`, LOG_PREFIX = "[BRIDGE-EXT]", LOG_LEVEL = "info", DEFAULT_MIGAKU_EXTENSION_ID = "dmeppfcidcpcocleneopiblmpnbokhep", MIGAKU_PLAYER_PATH = "/pages/player/index.html", MAX_HEADER_VALUE_LEN = 4096, MAX_CACHE_SIZE = 2e3, MAX_COOLDOWN_KEYS = 1e3, STREAM_SET_COOLDOWN_HLS_MS = 3e4, STREAM_SET_COOLDOWN_DIRECT_MS = 15e3, STREAM_SET_COOLDOWN_TAB_MS = 3e3, AUTO_STREAM_TYPES = new Set([ "hls", "direct" ]), ALLOWED_REQUEST_TYPES = new Set([ "media", "xmlhttprequest", "fetch", "sub_frame", "object" ]), TAB_RECENT_TTL_MS = 3e5, TAB_SWITCH_SET_COOLDOWN_MS = 3e3, TAB_META_TTL_MS = 6e5, MAX_CANDIDATES_PER_TAB = 8, MAX_TAB_STATE_ENTRIES = 200, RESPONSE_STREAM_CONTENT_TYPES = new Set([ "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/octet-stream", "video/mp4", "video/webm", "video/MP2T", "video/iso.segment", "video/x-m4v" ]), requestCache = new Map, lastSetByKey = new Map, tabRecentPrimary = new Map, tabPageMeta = new Map;
+const {parseEpisodeFromText: parseEpisodeFromText, parseSeasonFromText: parseSeasonFromText, extractEpisodeFromUrl: extractEpisodeFromUrl} = globalThis.BridgeUtils, BRIDGE_ORIGIN = "http://127.0.0.1:7000", CAPTURE_ENDPOINT = `${BRIDGE_ORIGIN}/capture-request`, CAPTURE_EVENT_ENDPOINT = `${BRIDGE_ORIGIN}/capture-event`, CAPTURE_SUBTITLE_ENDPOINT = `${BRIDGE_ORIGIN}/capture-subtitle`, SET_STREAM_ENDPOINT = `${BRIDGE_ORIGIN}/set-stream`, LOG_PREFIX = "[BRIDGE-EXT]", LOG_LEVEL = "info", DEFAULT_MIGAKU_EXTENSION_ID = "dmeppfcidcpcocleneopiblmpnbokhep", MIGAKU_PLAYER_PATH = "/pages/player/index.html", MAX_HEADER_VALUE_LEN = 4096, MAX_CACHE_SIZE = 2e3, MAX_COOLDOWN_KEYS = 1e3, STREAM_SET_COOLDOWN_HLS_MS = 3e4, STREAM_SET_COOLDOWN_DIRECT_MS = 15e3, STREAM_SET_COOLDOWN_TAB_MS = 3e3, AUTO_STREAM_TYPES = new Set([ "hls", "direct" ]), ALLOWED_REQUEST_TYPES = new Set([ "media", "xmlhttprequest", "fetch", "sub_frame", "object" ]), TAB_RECENT_TTL_MS = 3e5, TAB_SWITCH_SET_COOLDOWN_MS = 3e3, TAB_META_TTL_MS = 6e5, MAX_CANDIDATES_PER_TAB = 8, MAX_TAB_STATE_ENTRIES = 200, RESPONSE_STREAM_CONTENT_TYPES = new Set([ "application/vnd.apple.mpegurl", "application/x-mpegurl", "application/octet-stream", "video/mp4", "video/webm", "video/MP2T", "video/iso.segment", "video/x-m4v" ]), requestCache = new Map, lastSetByKey = new Map, lastSubCaptureByKey = new Map, tabRecentPrimary = new Map, tabPageMeta = new Map;
 
 let activeTabId = -1, isBridgeEnabled = !0;
 
@@ -67,6 +67,54 @@ function isSubtitleLikeUrl(url) {
     } catch (_err) {
         return /(?:^|[\/._-])(?:subtitles?|captions?|cc)(?:[\/._-]|$)/i.test(value) || /\.(?:srt|vtt|ass|ssa)(?:$|[?#])/i.test(value);
     }
+}
+
+function isCapturableSubtitleUrl(url, contentType = "") {
+    if (!url || "string" != typeof url) return !1;
+    if (isBridgeLocalUrl(url)) return !1;
+    if (isStaticNoiseUrl(url)) return !1;
+    const u = url.toLowerCase();
+    if (/(?:^|[\/._-])(?:thumbs?|thumbnails?|sprites?|storyboards?|previews?|trickplay|bif)(?:[\/._-]|\d|$)/.test(u)) return !1;
+    if (/(?:^|[\/._-])(?:seg|chunk|part)[-_]?\d+|\b\d{3,}\.vtt(?:$|[?#])/.test(u)) return !1;
+    if (/\.(?:vtt|srt|ass|ssa)(?:$|[?#])/.test(u)) return !0;
+    const ct = String(contentType || "").toLowerCase();
+    return ct.includes("text/vtt") || ct.includes("application/x-subrip") || ct.includes("text/srt") || ct.includes("x-ssa");
+}
+
+async function resolveTopPageUrlForTab(tabId) {
+    if ("number" != typeof tabId || tabId < 0) return "";
+    const cached = tabPageMeta.get(tabId)?.page_url;
+    if (cached) return cached;
+    try {
+        const tab = await chrome.tabs.get(tabId);
+        return tab?.url && /^https?:\/\//i.test(tab.url) ? tab.url : "";
+    } catch (_err) {
+        return "";
+    }
+}
+
+async function postCapturedSubtitle(payload, tabId = -1) {
+    if (!isBridgeEnabled || !payload) return;
+    const dedupeKey = Array.isArray(payload.tracks) ? `hls|${tabId}|${payload.stream_url || ""}|${payload.tracks.length}` : `${tabId}|${payload.url || ""}|${payload.label || ""}|${payload.language || ""}`, now = Date.now();
+    if (now - (lastSubCaptureByKey.get(dedupeKey) || 0) < 1e4) return;
+    if (lastSubCaptureByKey.set(dedupeKey, now), lastSubCaptureByKey.size > 300) {
+        const firstKey = lastSubCaptureByKey.keys().next().value;
+        void 0 !== firstKey && lastSubCaptureByKey.delete(firstKey);
+    }
+    const topPageUrl = await resolveTopPageUrlForTab(tabId), body = {
+        ...payload,
+        tab_id: tabId,
+        page_url: topPageUrl || payload.page_url || ""
+    };
+    try {
+        await fetch(CAPTURE_SUBTITLE_ENDPOINT, {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify(body)
+        });
+    } catch (_err) {}
 }
 
 function hasMediaSignature(url) {
@@ -620,6 +668,15 @@ async function handleRuntimeMessage(message, sender) {
                 ok: !0
             };
         }
+        if ("bridge_capture_subtitle" === message.type) {
+            if (!isBridgeEnabled) return {
+                ok: !1,
+                reason: "bridge_disabled"
+            };
+            return postCapturedSubtitle(message, Number(sender?.tab?.id ?? -1)), {
+                ok: !0
+            };
+        }
         if ("bridge_open_migaku_player" === message.type || "open_migaku_player" === message.type) return await openMigakuPlayer();
         if ("bridge_ext_page_hook" === message.type) {
             if (!isBridgeEnabled) return {
@@ -683,7 +740,7 @@ function isNewerVersion(candidate, current) {
 
 async function checkUpstreamUpdate() {
     try {
-        const currentVersion = chrome.runtime.getManifest()?.version || "3.2.0", cached = await chrome.storage.local.get([ "upstreamVersion", "downloadUrl", "lastUpdateCheck" ]), now = Date.now();
+        const currentVersion = chrome.runtime.getManifest()?.version || "3.3.0", cached = await chrome.storage.local.get([ "upstreamVersion", "downloadUrl", "lastUpdateCheck" ]), now = Date.now();
         let version = cached?.upstreamVersion;
         if (!version || now - (cached?.lastUpdateCheck || 0) > 432e5) {
             const resp = await fetch("https://raw.githubusercontent.com/Zielzy/M-Stream-Bridge/main/index.min.json", {
@@ -742,13 +799,20 @@ chrome.storage.local.get({
     const url = details?.url || "";
     if (!url) return;
     if (isBridgeLocalUrl(url)) return;
+    const responseHeaders = details.responseHeaders || [], contentTypeHeader = responseHeaders.find(h => "content-type" === (h.name || "").toLowerCase()), contentType = contentTypeHeader?.value || "";
+    if (isCapturableSubtitleUrl(url, contentType)) {
+        return void postCapturedSubtitle({
+            url: url,
+            content_type: contentType,
+            source: "network"
+        }, Number(details?.tabId ?? -1));
+    }
     if (!isAllowedRequestType(details?.type)) return;
     if (isStaticNoiseUrl(url)) return;
     if (isSegmentLikeUrl(url)) return;
     if (requestCache.has(url)) return;
     const normalizedKey = normalizeUrlKey(url);
     if (normalizedKey && requestCache.has(normalizedKey)) return;
-    const responseHeaders = details.responseHeaders || [], contentTypeHeader = responseHeaders.find(h => "content-type" === (h.name || "").toLowerCase()), contentType = contentTypeHeader?.value || "";
     if (!isStreamContentType(contentType)) return;
     logInfo("onCompleted stream detected", url, "ct=" + contentType);
     const cachedPayload = requestCache.get(normalizedKey) || requestCache.get(url), requestHeaders = cachedPayload?.request_headers || {}, payload = {
@@ -798,7 +862,7 @@ chrome.storage.local.get({
 }, {
     urls: [ "<all_urls>" ]
 }, [ "responseHeaders", "extraHeaders" ]), chrome.runtime.onInstalled.addListener(() => {
-    logInfo("installed", "v3.2.0"), checkUpstreamUpdate();
+    logInfo("installed", "v3.3.0"), checkUpstreamUpdate();
 }), chrome.runtime.onStartup.addListener(() => {
     checkUpstreamUpdate();
 }), chrome.tabs.onActivated.addListener(async activeInfo => {

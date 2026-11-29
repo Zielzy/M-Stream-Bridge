@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <!-- ==M-Stream Bridge==
      @name        M-Stream Bridge
-     @version     3.2.0
+     @version     3.3.0
      @author      Zielzy
      @description Local bridge for non-DRM browser streams and Migaku Player.
      @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -12,7 +12,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>M-Stream Bridge | Dashboard</title>
   <link rel="icon" type="image/png" href="/mstream.png" />
-  <link rel="stylesheet" href="/assets/css/dashboard.css?v=3.2.0" />
+  <link rel="stylesheet" href="/assets/css/dashboard.css?v=3.3.0" />
 </head>
 <body>
   <script>
@@ -183,8 +183,8 @@ if (localStorage.getItem("theme") === "dark") {
             
             <div class="track-card" style="flex: 1.5; min-height: 0;">
               <div class="log-head" style="margin-bottom: 14px; flex-shrink: 0;">
-                <span class="card-label">Manual Subtitle Files</span>
-                <button class="btn-action-icon btn-card-clear" onclick="clearManualSubtitles()" title="Clear Subtitle Search">
+                <span class="card-label">Subtitle Tracks</span>
+                <button class="btn-action-icon btn-card-clear" onclick="clearManualSubtitles()" title="Clear Subtitle Tracks">
                   <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                     <polyline points="3 6 5 6 21 6"></polyline>
                     <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
@@ -210,7 +210,7 @@ if (localStorage.getItem("theme") === "dark") {
               <div class="feedback" id="manualFeedback" style="flex-shrink: 0; margin-top: 0; min-height: 0;"></div>
 
               <div class="manual-list" id="manualResultsBox">
-                <div class="manual-empty">No manual subtitle search yet.</div>
+                <div class="manual-empty">No subtitle tracks yet.</div>
               </div>
             </div>
           </div>
@@ -351,7 +351,7 @@ if (localStorage.getItem("theme") === "dark") {
         <span class="status-item" id="statusSubtitleInfo">No subtitle loaded</span>
       </div>
       <div class="status-right">
-        <span class="status-item">Version: v3.2.0</span>
+        <span class="status-item">Version: v3.3.0</span>
       </div>
     </div>
   </div>
@@ -374,7 +374,7 @@ if (localStorage.getItem("theme") === "dark") {
   
   
   
-  <script src="/assets/js/dashboard.js?v=3.2.0"></script>
+  <script src="/assets/js/dashboard.js?v=3.3.0"></script>
 </body>
 </html>
 
