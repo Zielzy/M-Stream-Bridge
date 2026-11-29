@@ -362,18 +362,44 @@ function renderCandidates(items) {
   syncOverviewLogHeight();
 }
 
+let capturedSubtitles = [];
+let providerSubtitles = [];
+let lastCapturedSubsKey = "";
+
 /**
- * Renders manual subtitle search results.
- * @param {Array} items - Array of subtitle candidate items.
+ * Renders unified Subtitle Tracks list: Captured Subtitles (pinned on top) + Provider Search results below.
  */
-function renderManualSubtitles(items) {
+function renderSubtitleTracks() {
   if (!manualResultsBox) return;
-  if (!items || !items.length) {
-    manualResultsBox.innerHTML = `<div class="manual-empty">No subtitle files found.</div>`;
+  if (!capturedSubtitles.length && !providerSubtitles.length) {
+    manualResultsBox.innerHTML = `<div class="manual-empty">No subtitle tracks yet.</div>`;
     return;
   }
 
-  manualResultsBox.innerHTML = items.map((item) => {
+  const capturedHtml = capturedSubtitles.map((item) => {
+    const label = escapeHtml(item.label || "Site Subtitle");
+    const fmt = escapeHtml((item.format || "vtt").replace("hls_vtt", "HLS").toUpperCase());
+    const lang = item.language ? `<span class="badge-ep">${escapeHtml(item.language.toUpperCase())}</span>` : "";
+    const activeCls = item.active ? " active" : "";
+
+    return `
+      <div id="captured-sub-${escapeHtml(item.id)}">
+        <div class="manual-item${activeCls}" onclick="useCapturedSubtitle('${escapeHtml(item.id)}')">
+          <div class="track-item-dot"></div>
+          <div class="track-item-info">
+            <div class="manual-title">${label}</div>
+            <div class="manual-meta">
+              <span class="badge-site">SITE</span>
+              <span class="badge-time">${fmt}</span>
+              ${lang}
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  const providerHtml = providerSubtitles.map((item) => {
     const filename = escapeHtml((item.filename || "subtitle.srt").replace(/\.zip$/i, ""));
     const entry = escapeHtml(item.entry_name || "Entry " + item.entry_id);
     const season = item.season ? "S" + String(item.season).padStart(2, "0") : "";
@@ -395,6 +421,45 @@ function renderManualSubtitles(items) {
       </div>
     `;
   }).join("");
+
+  const divider = capturedSubtitles.length && providerSubtitles.length
+    ? `<div class="subtitle-section-divider"></div>`
+    : "";
+
+  manualResultsBox.innerHTML = capturedHtml + divider + providerHtml;
+}
+
+/**
+ * Updates provider subtitle search results and re-renders unified Subtitle Tracks panel.
+ * @param {Array} items - Array of provider subtitle candidate items.
+ */
+function renderManualSubtitles(items) {
+  providerSubtitles = Array.isArray(items) ? items : [];
+  renderSubtitleTracks();
+}
+
+/**
+ * Selects, fetches, and pins a Captured Subtitle track.
+ * @param {string} id - Captured subtitle ID.
+ */
+async function useCapturedSubtitle(id) {
+  try {
+    setManualFeedback("loading site subtitle...");
+    const r = await fetch(BRIDGE + "/api/captured-subtitles/use", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ id }),
+      cache: "no-store",
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.message || "HTTP " + r.status);
+    setManualFeedback("subtitle selected: " + (d.filename || "subtitle.vtt"), "ok");
+    toast("Site subtitle selected");
+    lastCapturedSubsKey = "";
+    await Promise.all([fetchStream(), fetchLogs()]);
+  } catch (e) {
+    setManualFeedback("load failed: " + e.message, "err");
+  }
 }
 
 /**
@@ -445,7 +510,10 @@ async function searchSubtitles(provider) {
   setManualFeedback(`searching ${providerName} files...`);
 
   try {
-    await clearManualSubtitles();
+    try {
+      await fetch(BRIDGE + "/api/jimaku/manual-clear", { method: "POST", cache: "no-store" });
+    } catch { }
+    providerSubtitles = [];
     const r = await fetch(BRIDGE + endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -519,15 +587,34 @@ async function useManualSubtitle(id, sub_filename = null) {
 }
 
 /**
- * Clears active manual subtitle search results.
+ * Smart 2-step Clear: clears Provider Search results first (preserving Captured Subtitles);
+ * clears Captured Subtitles when no Provider Search results exist.
  */
 async function clearManualSubtitles() {
+  if (providerSubtitles.length > 0) {
+    try {
+      await fetch(BRIDGE + "/api/jimaku/manual-clear", { method: "POST", cache: "no-store" });
+    } catch { }
+    providerSubtitles = [];
+    renderSubtitleTracks();
+    setManualFeedback("");
+    return;
+  }
+  if (capturedSubtitles.length > 0) {
+    try {
+      await fetch(BRIDGE + "/api/captured-subtitles/clear", { method: "POST", cache: "no-store" });
+    } catch { }
+    capturedSubtitles = [];
+    lastCapturedSubsKey = "";
+    renderSubtitleTracks();
+    setManualFeedback("");
+    toast("Captured subtitles cleared");
+    return;
+  }
   try {
     await fetch(BRIDGE + "/api/jimaku/manual-clear", { method: "POST", cache: "no-store" });
   } catch { }
-  if (manualResultsBox) {
-    manualResultsBox.innerHTML = `<div class="manual-empty">No manual subtitle search yet.</div>`;
-  }
+  renderSubtitleTracks();
   setManualFeedback("");
 }
 
@@ -818,6 +905,13 @@ async function fetchStream() {
   try {
     const r = await fetch(BRIDGE + "/api/current-stream", { cache: "no-store" });
     const d = await r.json();
+    const incomingCapturedSubs = Array.isArray(d.captured_subtitles) ? d.captured_subtitles : [];
+    const nextCapturedKey = JSON.stringify(incomingCapturedSubs.map((x) => [x.id, x.label, x.language, x.format, x.active]));
+    if (nextCapturedKey !== lastCapturedSubsKey) {
+      lastCapturedSubsKey = nextCapturedKey;
+      capturedSubtitles = incomingCapturedSubs;
+      renderSubtitleTracks();
+    }
     const jimakuActive = d.jimaku_active;
 
     const statJimaku = $("statJimaku");

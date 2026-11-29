@@ -21,7 +21,7 @@
 
 - **Media Interception**: Automatically detects and captures HLS (`.m3u8`) and Direct (MP4) video streams from your browser.
 - **Migaku Video Player Integration**: Seamlessly pipes unsupported video streams into Migaku Player via a local proxy, enabling advanced language learning tools.
-- **Multi-Provider Subtitle Injection**: Integrates with Jimaku (for Japanese) and Subdl (for 10+ global languages) to automatically fetch and inject subtitles directly into the player.
+- **Multi-Provider Subtitle Injection**: Integrates with Jimaku (for Japanese) and Subdl (for 10+ global languages) to automatically fetch and inject subtitles directly into the player, and captures built-in site subtitles (`.vtt`, `.srt`, `.ass`, HLS) directly in the dashboard's **Subtitle Tracks** panel.
 - **Local Dashboard**: A bundled local server dashboard (running on port 7000) to monitor stream status, manually search for subtitles, configure API keys, and manage server settings.
 
 ## How It Works
@@ -127,7 +127,7 @@ To enable automatic subtitle fetching, you need to provide API keys for the supp
 4. Open the extension popup and click **Open Migaku Player**.
 5. Run the `migaku-player-snippet` snippet in Migaku Player.
 6. Click **Play** to start streaming into Migaku Player.
-7. Click **Subtitle** to automatically fetch and inject subtitles.
+7. Click **Subtitle** to automatically fetch and inject subtitles (or pick any site-captured/manual subtitle from **Subtitle Tracks** in the dashboard).
 8. If you switch to a different video source, click **Exit Video** in Migaku Player before playing again.
 
 ### How to Run the `migaku-player-snippet`

@@ -1003,7 +1003,8 @@ body.sidebar-collapsed .nav-shutdown {
   box-shadow: 5px 5px 12px var(--shadow-dark), -5px -5px 12px var(--shadow-light);
 }
 
-.candidate-item.active {
+.candidate-item.active,
+.manual-item.active {
   background: var(--primary-bg);
   box-shadow: inset 3px 3px 6px var(--shadow-dark), inset -3px -3px 6px var(--shadow-light);
 }
@@ -1018,7 +1019,8 @@ body.sidebar-collapsed .nav-shutdown {
   transition: all 0.25s ease;
 }
 
-.candidate-item.active .track-item-dot {
+.candidate-item.active .track-item-dot,
+.manual-item.active .track-item-dot {
   background: var(--primary);
   box-shadow: 0 0 8px var(--primary);
 }
@@ -1104,6 +1106,18 @@ body.sidebar-collapsed .nav-shutdown {
 .badge-entry {
   background: rgba(180, 83, 9, 0.12) !important;
   color: #b45309 !important;
+}
+
+.badge-site {
+  background: rgba(16, 185, 129, 0.14) !important;
+  color: #059669 !important;
+}
+
+.subtitle-section-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: rgba(100, 116, 139, 0.18);
+  flex-shrink: 0;
 }
 
 .badge-active {
@@ -2094,6 +2108,15 @@ body.dark .badge-ep {
 body.dark .badge-entry {
   background: rgba(245, 158, 11, 0.18) !important;
   color: #f59e0b !important;
+}
+
+body.dark .badge-site {
+  background: rgba(16, 185, 129, 0.2) !important;
+  color: #34d399 !important;
+}
+
+body.dark .subtitle-section-divider {
+  background: rgba(148, 163, 184, 0.2);
 }
 
 body.dark .bottom-status-bar {
