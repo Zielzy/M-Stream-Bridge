@@ -35,6 +35,7 @@ const { parseEpisodeFromText, parseSeasonFromText, extractEpisodeFromUrl } = glo
 const BRIDGE_ORIGIN = "http://127.0.0.1:7000";
 const CAPTURE_ENDPOINT = `${BRIDGE_ORIGIN}/capture-request`;
 const CAPTURE_EVENT_ENDPOINT = `${BRIDGE_ORIGIN}/capture-event`;
+const CAPTURE_SUBTITLE_ENDPOINT = `${BRIDGE_ORIGIN}/capture-subtitle`;
 const SET_STREAM_ENDPOINT = `${BRIDGE_ORIGIN}/set-stream`;
 const LOG_PREFIX = "[BRIDGE-EXT]";
 const LOG_LEVEL = "info";
@@ -70,6 +71,7 @@ const RESPONSE_STREAM_CONTENT_TYPES = new Set([
 
 const requestCache = new Map();
 const lastSetByKey = new Map();
+const lastSubCaptureByKey = new Map();
 const tabRecentPrimary = new Map();
 const tabPageMeta = new Map();
 let activeTabId = -1;
@@ -179,6 +181,59 @@ function isSubtitleLikeUrl(url) {
       /\.(?:srt|vtt|ass|ssa)(?:$|[?#])/i.test(value)
     );
   }
+}
+
+function isCapturableSubtitleUrl(url, contentType = "") {
+  if (!url || typeof url !== "string") return false;
+  if (isBridgeLocalUrl(url)) return false;
+  if (isStaticNoiseUrl(url)) return false;
+  const u = url.toLowerCase();
+  if (/(?:^|[\/._-])(?:thumbs?|thumbnails?|sprites?|storyboards?|previews?|trickplay|bif)(?:[\/._-]|\d|$)/.test(u)) return false;
+  if (/(?:^|[\/._-])(?:seg|chunk|part)[-_]?\d+|\b\d{3,}\.vtt(?:$|[?#])/.test(u)) return false;
+  if (/\.(?:vtt|srt|ass|ssa)(?:$|[?#])/.test(u)) return true;
+  const ct = String(contentType || "").toLowerCase();
+  return ct.includes("text/vtt") || ct.includes("application/x-subrip") || ct.includes("text/srt") || ct.includes("x-ssa");
+}
+
+async function resolveTopPageUrlForTab(tabId) {
+  if (typeof tabId !== "number" || tabId < 0) return "";
+  const cached = tabPageMeta.get(tabId)?.page_url;
+  if (cached) return cached;
+  try {
+    const tab = await chrome.tabs.get(tabId);
+    return tab?.url && /^https?:\/\//i.test(tab.url) ? tab.url : "";
+  } catch (_err) {
+    return "";
+  }
+}
+
+async function postCapturedSubtitle(payload, tabId = -1) {
+  if (!isBridgeEnabled || !payload) return;
+  const dedupeKey = Array.isArray(payload.tracks)
+    ? `hls|${tabId}|${payload.stream_url || ""}|${payload.tracks.length}`
+    : `${tabId}|${payload.url || ""}|${payload.label || ""}|${payload.language || ""}`;
+  const now = Date.now();
+  const prev = lastSubCaptureByKey.get(dedupeKey) || 0;
+  if (now - prev < 10000) return;
+  lastSubCaptureByKey.set(dedupeKey, now);
+  if (lastSubCaptureByKey.size > 300) {
+    const firstKey = lastSubCaptureByKey.keys().next().value;
+    if (firstKey !== undefined) lastSubCaptureByKey.delete(firstKey);
+  }
+
+  const topPageUrl = await resolveTopPageUrlForTab(tabId);
+  const body = {
+    ...payload,
+    tab_id: tabId,
+    page_url: topPageUrl || payload.page_url || "",
+  };
+  try {
+    await fetch(CAPTURE_SUBTITLE_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch (_err) { }
 }
 
 /**
@@ -1052,6 +1107,13 @@ async function handleRuntimeMessage(message, sender) {
     return { ok: true };
   }
 
+  if (message.type === "bridge_capture_subtitle") {
+    if (!isBridgeEnabled) return { ok: false, reason: "bridge_disabled" };
+    const tabId = Number(sender?.tab?.id ?? -1);
+    void postCapturedSubtitle(message, tabId);
+    return { ok: true };
+  }
+
   if (message.type === "bridge_open_migaku_player" || message.type === "open_migaku_player") {
     return await openMigakuPlayer();
   }
@@ -1159,6 +1221,19 @@ chrome.webRequest.onCompleted.addListener(
     const url = details?.url || "";
     if (!url) return;
     if (isBridgeLocalUrl(url)) return;
+    const responseHeaders = details.responseHeaders || [];
+    const contentTypeHeader = responseHeaders.find(
+      (h) => (h.name || "").toLowerCase() === "content-type"
+    );
+    const contentType = contentTypeHeader?.value || "";
+
+    // Capture site-provided subtitles before isAllowedRequestType (HTML5 <track> fires as type "other")
+    if (isCapturableSubtitleUrl(url, contentType)) {
+      const subTabId = Number(details?.tabId ?? -1);
+      void postCapturedSubtitle({ url, content_type: contentType, source: "network" }, subTabId);
+      return;
+    }
+
     if (!isAllowedRequestType(details?.type)) return;
     if (isStaticNoiseUrl(url)) return;
     if (isSegmentLikeUrl(url)) return;
@@ -1167,11 +1242,6 @@ chrome.webRequest.onCompleted.addListener(
     const normalizedKey = normalizeUrlKey(url);
     if (normalizedKey && requestCache.has(normalizedKey)) return;
 
-    const responseHeaders = details.responseHeaders || [];
-    const contentTypeHeader = responseHeaders.find(
-      (h) => (h.name || "").toLowerCase() === "content-type"
-    );
-    const contentType = contentTypeHeader?.value || "";
     if (!isStreamContentType(contentType)) return;
 
     logInfo("onCompleted stream detected", url, "ct=" + contentType);

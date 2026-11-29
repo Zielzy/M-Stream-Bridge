@@ -1840,8 +1840,10 @@
    * @returns {Promise<boolean>} True if injection succeeded.
    */
   async function injectSubtitle(srtContent, filename) {
-    const blob = new Blob([String(srtContent || "")], { type: "application/x-subrip" });
-    const file = new File([blob], filename || "subtitle.srt", { type: "application/x-subrip" });
+    const safeName = filename || "subtitle.srt";
+    const mimeType = String(safeName).toLowerCase().endsWith(".vtt") ? "text/vtt" : "application/x-subrip";
+    const blob = new Blob([String(srtContent || "")], { type: mimeType });
+    const file = new File([blob], safeName, { type: mimeType });
     const trackCountBefore = getVideoTextTrackCount();
 
     await ensureSubtitlePanelReady();

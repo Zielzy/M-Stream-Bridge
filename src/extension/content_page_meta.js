@@ -374,6 +374,7 @@
    */
   function sendMeta(force) {
     if (!bridgeEnabled) return;
+    scanDomSubtitleTracks();
     const meta = buildMeta();
     const key = JSON.stringify([
       meta.page_url,
@@ -439,6 +440,46 @@
   window.__MSTREAM_CAPTURED = [];
   let streamSendTimer = null;
   const STREAM_DEBOUNCE_MS = 1500;
+  const seenSubtitleKeys = new Set();
+
+  function forwardCapturedSubtitle(payload) {
+    if (!bridgeEnabled || !payload) return;
+    try {
+      if (!chrome.runtime?.id) return;
+      chrome.runtime.sendMessage({ type: "bridge_capture_subtitle", ...payload }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch (_err) { }
+  }
+
+  function scanDomSubtitleTracks() {
+    if (!bridgeEnabled) return;
+    const tracks = document.querySelectorAll("video track[src]");
+    for (const track of tracks) {
+      const kind = String(track.kind || "").toLowerCase();
+      if (kind && kind !== "subtitles" && kind !== "captions") continue;
+      const src = String(track.src || track.getAttribute("src") || "").trim();
+      if (!src) continue;
+      const label = String(track.label || "").trim();
+      const language = String(track.srclang || "").trim();
+      const key = `${src}|${label}|${language}`;
+      if (seenSubtitleKeys.has(key)) continue;
+      seenSubtitleKeys.add(key);
+
+      if (src.startsWith("blob:")) {
+        fetch(src)
+          .then((r) => (r.ok ? r.text() : ""))
+          .then((text) => {
+            if (!text || text.length < 10 || text.length > 5 * 1024 * 1024) return;
+            if (text.slice(0, 4096).includes("#xywh=")) return;
+            forwardCapturedSubtitle({ url: src, label, language, source: "dom", inline_content: text });
+          })
+          .catch(() => { });
+      } else if (src.startsWith("http://") || src.startsWith("https://")) {
+        forwardCapturedSubtitle({ url: src, label, language, source: "dom" });
+      }
+    }
+  }
 
   window.addEventListener("message", function (event) {
     if (event.source !== window || !event.data || event.data.source !== "__MSTREAM__") return;
@@ -446,6 +487,21 @@
 
     if (event.data.type === "NAV") {
       window.__MSTREAM_CAPTURED = [];
+      seenSubtitleKeys.clear();
+      return;
+    }
+
+    if (event.data.type === "SUBTITLE" && event.data.payload?.url) {
+      forwardCapturedSubtitle({ url: event.data.payload.url, source: "network" });
+      return;
+    }
+
+    if (event.data.type === "SUBTITLE_HLS" && Array.isArray(event.data.payload?.tracks)) {
+      forwardCapturedSubtitle({
+        tracks: event.data.payload.tracks,
+        stream_url: event.data.payload.stream_url || "",
+        source: "hls",
+      });
       return;
     }
 
@@ -745,6 +801,7 @@
     }, { passive: true, capture: true });
 
     const mutObs = new MutationObserver(() => {
+      scanDomSubtitleTracks();
       if (mstreamBtnState !== "IDLE") {
         const currentVideo = findActiveVideo();
         if (currentVideo && currentVideo !== trackingVideo) {
@@ -777,6 +834,7 @@
         window.__MSTREAM_CAPTURED = [];
         if (streamSendTimer) clearTimeout(streamSendTimer);
         sendMeta(true);
+        scanDomSubtitleTracks();
       }
     });
   }

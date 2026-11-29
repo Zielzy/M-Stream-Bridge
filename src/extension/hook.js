@@ -110,6 +110,42 @@
     return u.includes(".m3u8");
   }
 
+  function isSubtitleTargetUrl(url) {
+    if (typeof url !== "string" || !url) return false;
+    if (!url.startsWith("http://") && !url.startsWith("https://")) return false;
+    const u = url.toLowerCase();
+    if (!/\.(?:vtt|srt|ass|ssa)(?:$|[?#])/.test(u)) return false;
+    if (/(?:^|[\/._-])(?:thumbs?|thumbnails?|sprites?|storyboards?|previews?|trickplay|bif)(?:[\/._-]|\d|$)/.test(u)) return false;
+    if (/(?:^|[\/._-])(?:seg|chunk|part)[-_]?\d+|\b\d{3,}\.vtt(?:$|[?#])/.test(u)) return false;
+    return true;
+  }
+
+  function extractHlsSubtitles(text, baseUrl) {
+    if (!text || !text.includes("#EXT-X-MEDIA") || !text.toUpperCase().includes("TYPE=SUBTITLES")) return;
+    const tracks = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith("#EXT-X-MEDIA") || !line.toUpperCase().includes("TYPE=SUBTITLES")) continue;
+      const uriMatch = line.match(/URI="([^"]+)"/);
+      if (!uriMatch) continue;
+      try {
+        const absUrl = new URL(uriMatch[1], baseUrl).href;
+        const nameMatch = line.match(/NAME="([^"]+)"/);
+        const langMatch = line.match(/LANGUAGE="([^"]+)"/);
+        tracks.push({
+          url: absUrl,
+          label: nameMatch ? nameMatch[1] : "",
+          language: langMatch ? langMatch[1] : "",
+          format: /\.m3u8(?:$|[?#])/i.test(absUrl) ? "hls_vtt" : "",
+          source: "hls",
+        });
+      } catch (_e) { }
+    }
+    if (tracks.length) {
+      notifyIsolatedWorld(baseUrl, "GET", "SUBTITLE_HLS", { tracks, stream_url: baseUrl });
+    }
+  }
+
   let fetchRestore = null;
   let xhrRestore = null;
 
@@ -156,6 +192,7 @@
             if (text.includes("#EXT-X-STREAM-INF")) {
               isMaster = true;
               trackMetric("master");
+              extractHlsSubtitles(text, finalUrl);
             } else {
               trackMetric("variant");
             }
@@ -182,7 +219,11 @@
       // Executed synchronously on native fetch without wrapping in Promise/async,
       // preventing stack-frame modification and CSP error attribution
       if (!isTargetUrl(url)) {
-        trackMetric("ignored");
+        if (isSubtitleTargetUrl(url)) {
+          notifyIsolatedWorld(url, method, "SUBTITLE");
+        } else {
+          trackMetric("ignored");
+        }
         return originalFetch.apply(this, args);
       }
 
@@ -224,12 +265,23 @@
               if (finalUrl !== state.url) trackMetric("redirect");
 
               let isMaster = false;
-              if (FEATURES.PARSE_MASTER && this.responseText) {
-                if (this.responseText.includes("#EXT-X-STREAM-INF")) {
-                  isMaster = true;
-                  trackMetric("master");
-                } else {
-                  trackMetric("variant");
+              if (FEATURES.PARSE_MASTER) {
+                let text = "";
+                try {
+                  if (!this.responseType || this.responseType === "text") {
+                    text = this.responseText || "";
+                  } else if (this.responseType === "arraybuffer" && this.response) {
+                    text = new TextDecoder("utf-8").decode(this.response);
+                  }
+                } catch (_e) { }
+                if (text) {
+                  if (text.includes("#EXT-X-STREAM-INF")) {
+                    isMaster = true;
+                    trackMetric("master");
+                    extractHlsSubtitles(text, finalUrl);
+                  } else {
+                    trackMetric("variant");
+                  }
                 }
               }
 
@@ -240,6 +292,9 @@
           xhrState.set(this, { url: urlStr, method });
           trackMetric("xhr");
         } else {
+          if (isSubtitleTargetUrl(urlStr)) {
+            notifyIsolatedWorld(urlStr, method, "SUBTITLE");
+          }
           xhrState.delete(this);
           trackMetric("ignored");
         }

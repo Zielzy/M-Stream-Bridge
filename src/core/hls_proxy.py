@@ -276,6 +276,7 @@ class HlsProxyMixin:
                 continue
 
             if line.startswith("#EXT-X-MEDIA") and 'URI="' in line:
+                self._extract_hls_subtitle_line(line, base_url)
                 line = self._rewrite_tag_uri_playlist(line, base_url)
                 rewritten_lines.append(line)
                 continue
@@ -295,6 +296,92 @@ class HlsProxyMixin:
             rewritten_lines.append(line)
 
         return "\n".join(rewritten_lines)
+
+    def _extract_hls_subtitle_line(self, line: str, base_url: str) -> None:
+        """Register #EXT-X-MEDIA:TYPE=SUBTITLES entries as Captured Subtitles."""
+        if "TYPE=SUBTITLES" not in line.upper():
+            return
+        uri_match = re.search(r'URI="([^"]+)"', line)
+        if not uri_match:
+            return
+        abs_url = urllib.parse.urljoin(base_url, uri_match.group(1))
+        name_match = re.search(r'NAME="([^"]+)"', line)
+        lang_match = re.search(r'LANGUAGE="([^"]+)"', line)
+        with STATE_LOCK:
+            self._record_captured_subtitle_unlocked(
+                abs_url,
+                label=name_match.group(1) if name_match else "",
+                language=lang_match.group(1) if lang_match else "",
+                fmt="hls_vtt" if ".m3u8" in abs_url.lower() else "",
+                source="hls",
+                tab_id=int(current_stream.get("tab_id") if current_stream.get("tab_id") is not None else -1),
+                page_url=str(current_stream.get("page_url") or current_stream.get("referer") or ""),
+                stream_url=str(current_stream.get("hls_master_url") or current_stream.get("stream_url") or base_url),
+            )
+
+    @staticmethod
+    def _stitch_hls_vtt(chunks: list[str]) -> str:
+        """Merge segmented HLS WebVTT chunks into one WEBVTT document, deduping boundary cues."""
+        seen: set[str] = set()
+        blocks: list[str] = []
+        for chunk in chunks:
+            text = (chunk or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+            for raw_block in re.split(r"\n{2,}", text):
+                block = raw_block.strip()
+                if not block:
+                    continue
+                upper = block.upper()
+                if upper.startswith(("WEBVTT", "NOTE", "STYLE", "REGION", "X-TIMESTAMP-MAP")):
+                    continue
+                if "-->" not in block:
+                    continue
+                if block not in seen:
+                    seen.add(block)
+                    blocks.append(block)
+        return "WEBVTT\n\n" + "\n\n".join(blocks) + "\n" if blocks else ""
+
+    @staticmethod
+    def _ass_to_srt(text: str) -> str:
+        """Convert standalone ASS/SSA Dialogue events into valid SRT text."""
+        def _ts(val: str) -> tuple[float, str] | None:
+            m = re.match(r"^\s*(\d+):(\d{1,2}):(\d{1,2})[.,](\d{1,3})\s*$", val)
+            if not m:
+                return None
+            h, mn, s, frac = int(m.group(1)), int(m.group(2)), int(m.group(3)), m.group(4)
+            ms = int(frac.ljust(3, "0")[:3]) if len(frac) != 2 else int(frac) * 10
+            return (h * 3600 + mn * 60 + s + ms / 1000.0, f"{h:02d}:{mn:02d}:{s:02d},{ms:03d}")
+
+        in_events = False
+        cols = ["layer", "start", "end", "style", "name", "marginl", "marginr", "marginv", "effect", "text"]
+        cues: list[tuple[float, str, str, str]] = []
+        for raw_line in (text or "").lstrip("\ufeff").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith("["):
+                in_events = line.lower() == "[events]"
+                continue
+            if not in_events:
+                continue
+            if line.lower().startswith("format:"):
+                cols = [c.strip().lower() for c in line.split(":", 1)[1].split(",")]
+                continue
+            if not line.lower().startswith("dialogue:"):
+                continue
+            parts = line.split(":", 1)[1].split(",", len(cols) - 1)
+            if len(parts) < len(cols):
+                continue
+            row = dict(zip(cols, parts))
+            start = _ts(row.get("start", ""))
+            end = _ts(row.get("end", ""))
+            body = row.get("text", "")
+            if not start or not end or re.search(r"\{\\p[1-9]", body):
+                continue
+            cleaned = re.sub(r"\{[^}]*\}", "", body).replace("\\N", "\n").replace("\\n", "\n").replace("\\h", " ").strip()
+            if cleaned:
+                cues.append((start[0], start[1], end[1], cleaned))
+        cues.sort(key=lambda c: c[0])
+        return "\n\n".join(f"{idx}\n{s} --> {e}\n{body}" for idx, (_, s, e, body) in enumerate(cues, 1)) + ("\n" if cues else "")
 
     def _rewrite_media_playlist(self, content: str, base_url: str) -> str:
         """
@@ -630,18 +717,20 @@ class HlsProxyMixin:
         self._send_json(200, {"status": "ok"})
 
     def _handle_proxy_subtitle_srt(self) -> None:
-        """Handle GET `/proxy-subtitle-srt` endpoint to serve in-memory decoded SRT."""
+        """Handle GET `/proxy-subtitle-srt` endpoint to serve in-memory subtitle text (SRT or VTT)."""
         with STATE_LOCK:
             has_sub_url = bool(current_stream.get("subtitle_url"))
             content = str(srt_store.get("content") or "")
+            filename = str(srt_store.get("filename") or "subtitle.srt")
         if not has_sub_url or not content:
             self._send_json(404, {"status": "error", "message": "SRT is not available yet"})
             return
 
         body = content.encode("utf-8", errors="replace")
+        content_type = "text/vtt; charset=utf-8" if filename.lower().endswith(".vtt") else "text/srt; charset=utf-8"
         self.send_response(200)
         self._send_cors_headers()
-        self.send_header("Content-Type", "text/srt; charset=utf-8")
+        self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
         self.end_headers()

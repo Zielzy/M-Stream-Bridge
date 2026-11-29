@@ -32,6 +32,7 @@ LOG_LEVEL: str = (os.environ.get("BRIDGE_LOG_LEVEL") or "INFO").strip().upper()
 MAX_URL_HEADER_MAP: int = int(os.environ.get("BRIDGE_MAX_HEADER_MAP", "600"))
 MAX_URL_HEADER_MAP_PER_HOST: int = int(os.environ.get("BRIDGE_MAX_HEADER_MAP_PER_HOST", "200"))
 MAX_CAPTURE_CANDIDATES: int = 100
+MAX_CAPTURED_SUBTITLES: int = 100
 MAX_MANUAL_SUBTITLE_CANDIDATES: int = 200
 MAX_CAPTURE_TAB_META: int = 200
 CAPTURE_TAB_META_TTL_SEC: int = 30 * 60
@@ -57,6 +58,7 @@ def get_initial_stream_state() -> dict[str, Any]:
         "detected_episode": None,
         "referer": "",
         "page_url": "",
+        "tab_id": -1,
         "cookie": "",
         "user_agent": "",
         "origin": "",
@@ -81,6 +83,7 @@ capture_tab_meta: dict[int, dict[str, Any]] = {}
 capture_active_state: dict[str, Any] = {"score": 0, "url_key": "", "tab_id": -1, "updated_at": 0.0}
 
 capture_candidates: list[dict[str, Any]] = []
+captured_subtitles: list[dict[str, Any]] = []
 manual_subtitle_candidates: list[dict[str, Any]] = []
 manual_subtitle_pin: dict[str, str] = {"stream_key": "", "filename": ""}
 srt_store: dict[str, str] = {"content": "", "filename": "subtitle.srt"}

@@ -21,16 +21,19 @@ import time
 from typing import Any, NamedTuple
 import urllib.parse
 
+from core.config import load_jimaku_api_key, load_subdl_languages
 from core.state import (
     CAPTURE_TAB_META_TTL_SEC,
     HOST,
     MAX_CAPTURE_CANDIDATES,
     MAX_CAPTURE_TAB_META,
+    MAX_CAPTURED_SUBTITLES,
     PORT,
     STATE_LOCK,
     capture_active_state,
     capture_candidates,
     capture_tab_meta,
+    captured_subtitles,
     current_stream,
     get_initial_stream_state,
     manual_subtitle_candidates,
@@ -481,6 +484,34 @@ class CaptureEngineMixin:
 
         threading.Thread(target=worker, daemon=True).start()
 
+    _PROBED_HLS_SUB_URLS: set[str] = set()
+
+    def _probe_hls_subtitles_async(self, manifest_url: str, probe_headers: dict[str, Any]) -> None:
+        """Probe an HLS master playlist in the background to surface #EXT-X-MEDIA subtitles before playback."""
+        url_key = self._normalize_header_map_key(manifest_url) or manifest_url
+        if not manifest_url.startswith("http") or url_key in self._PROBED_HLS_SUB_URLS:
+            return
+        if len(self._PROBED_HLS_SUB_URLS) > 200:
+            self._PROBED_HLS_SUB_URLS.clear()
+        self._PROBED_HLS_SUB_URLS.add(url_key)
+        headers_copy = dict(probe_headers or {})
+
+        def worker() -> None:
+            try:
+                req = self._make_request(manifest_url, headers_copy)
+                with self._urlopen(req, timeout=8) as resp:
+                    text = resp.read(256 * 1024).decode("utf-8", errors="ignore")
+                if "#EXT-X-MEDIA" not in text or "TYPE=SUBTITLES" not in text.upper():
+                    return
+                for raw_line in text.splitlines():
+                    line = raw_line.strip()
+                    if line.startswith("#EXT-X-MEDIA") and 'URI="' in line:
+                        self._extract_hls_subtitle_line(line, manifest_url)
+            except Exception as exc:
+                self._log("DEBUG", f"HLS subtitle probe skipped: {exc}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
 
     # =========================================================================
     # Set Stream Handler & Normalizers
@@ -772,6 +803,8 @@ class CaptureEngineMixin:
                     current_stream["detected_episode"] = detected_episode
             if page_url:
                 current_stream["page_url"] = page_url
+            if tab_id >= 0:
+                current_stream["tab_id"] = tab_id
 
             # Store referer/cookie/UA if provided by extension
             if referer:
@@ -823,9 +856,13 @@ class CaptureEngineMixin:
 
         if stream_type == "hls":
             with STATE_LOCK:
+                master_candidate = str(current_stream.get("hls_master_url") or resolved_stream_url or "")
                 needs_guesser = not self._is_hls_master_url(current_stream.get("hls_master_url") or "")
             if needs_guesser:
                 self._guess_master_playlist_fallback(resolved_stream_url, request_headers)
+            if master_candidate:
+                probe_headers = self._build_hls_upstream_headers(master_candidate) or dict(request_headers or {})
+                self._probe_hls_subtitles_async(master_candidate, probe_headers)
 
         elapsed_backend = int((time.time() * 1000) - capture_ts) if capture_ts else 0
         self._log(
@@ -861,15 +898,15 @@ class CaptureEngineMixin:
             "title": resolved_title,
             "display_title": current_stream["display_title"],
             "title_candidates": current_stream["title_candidates"],
-            "page_url": referer,
-            "source_host": self._capture_host(referer),
+            "page_url": page_url or referer,
+            "source_host": self._capture_host(page_url or referer),
             "stream_host": self._capture_host(resolved_stream_url),
             "score": candidate_score,
             "confidence": 100,
             "headers": dict(request_headers or {}),
             "episode": episode,
             "season": season,
-            "tab_id": -1,
+            "tab_id": tab_id,
             "updated_at": stream_snapshot.get("updated_at"),
         }
         self._store_capture_candidate(set_stream_candidate)
@@ -1364,18 +1401,274 @@ class CaptureEngineMixin:
     # Inspection & Diagnostics Endpoints
     # =========================================================================
 
+    # =========================================================================
+    # Captured Subtitle Store & Active-Stream Scoping
+    # =========================================================================
+
+    _THUMBNAIL_SUB_URL_RE = re.compile(
+        r"(?:^|[\/._-])(?:thumbs?|thumbnails?|sprites?|storyboards?|previews?|trickplay|bif)(?:[\/._-]|\d|$)",
+        re.IGNORECASE,
+    )
+    _SUB_LANG_ALIASES: dict[str, str] = {
+        "ja": "ja", "jp": "ja", "jpn": "ja", "japanese": "ja",
+        "en": "en", "eng": "en", "english": "en",
+        "id": "id", "ind": "id", "indonesian": "id",
+        "es": "es", "spa": "es", "spanish": "es",
+        "fr": "fr", "fre": "fr", "fra": "fr", "french": "fr",
+        "de": "de", "ger": "de", "deu": "de", "german": "de",
+        "zh": "zh", "zho": "zh", "chi": "zh", "chinese": "zh",
+        "ko": "ko", "kor": "ko", "korean": "ko",
+        "pt": "pt", "por": "pt", "portuguese": "pt",
+        "ru": "ru", "rus": "ru", "russian": "ru",
+        "ar": "ar", "ara": "ar", "arabic": "ar",
+        "th": "th", "tha": "th", "thai": "th",
+        "vi": "vi", "vie": "vi", "vietnamese": "vi",
+        "it": "it", "ita": "it", "italian": "it",
+    }
+
+    @staticmethod
+    def _normalize_page_scope_url(url: Any) -> str:
+        raw = str(url or "").strip()
+        if not raw:
+            return ""
+        try:
+            p = urllib.parse.urlparse(raw)
+            if p.scheme not in ("http", "https"):
+                return ""
+            path = (p.path or "/").rstrip("/") or "/"
+            return f"{p.scheme.lower()}://{p.netloc.lower()}{path}" + (f"?{p.query}" if p.query else "")
+        except Exception:
+            return ""
+
+    @classmethod
+    def _is_thumbnail_subtitle_url(cls, url: str) -> bool:
+        return bool(cls._THUMBNAIL_SUB_URL_RE.search(url or ""))
+
+    @classmethod
+    def _normalize_sub_lang(cls, raw: Any) -> str:
+        text = str(raw or "").strip().lower()
+        if not text:
+            return ""
+        head = re.split(r"[-_\s(]", text, maxsplit=1)[0]
+        return cls._SUB_LANG_ALIASES.get(head, head[:3] if head.isalpha() and len(head) in (2, 3) else "")
+
+    @classmethod
+    def _infer_subtitle_lang_from_url(cls, url: str) -> str:
+        try:
+            path = urllib.parse.unquote(urllib.parse.urlparse(url).path or "").lower()
+        except Exception:
+            path = (url or "").lower()
+        for token in re.findall(r"[a-z]{2,10}", path):
+            if token in cls._SUB_LANG_ALIASES:
+                return cls._SUB_LANG_ALIASES[token]
+        return ""
+
+    @staticmethod
+    def _infer_subtitle_format(url: str, inline_content: str = "", content_type: str = "") -> str:
+        lowered_url = (url or "").lower()
+        lowered_ct = (content_type or "").lower()
+        head = (inline_content or "").lstrip()[:256]
+        if "#EXTM3U" in head or re.search(r"\.m3u8(?:$|[?#])", lowered_url):
+            return "hls_vtt"
+        if re.search(r"\.(?:ass|ssa)(?:$|[?#])", lowered_url) or "x-ssa" in lowered_ct or "[Events]" in head:
+            return "ass"
+        if re.search(r"\.srt(?:$|[?#])", lowered_url) or "subrip" in lowered_ct or "text/srt" in lowered_ct:
+            return "srt"
+        return "vtt"
+
+    @classmethod
+    def _clean_subtitle_label(cls, raw_label: Any, url: str, lang: str) -> str:
+        label = re.sub(r"\s+", " ", str(raw_label or "")).strip()
+        if label:
+            return label[:80]
+        if url and not url.startswith("blob:"):
+            try:
+                base = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit("/", 1)[-1])
+                stem = re.sub(r"\.(?:vtt|srt|ass|ssa|m3u8)$", "", base, flags=re.IGNORECASE).strip()
+                is_hash = bool(re.fullmatch(r"[0-9a-f]{12,}|[a-z0-9_-]{24,}", stem, re.IGNORECASE))
+                if stem and not is_hash and stem.lower() not in {"index", "sub", "subs", "subtitle", "subtitles", "caption", "captions", "master", "playlist"}:
+                    return stem[:80]
+            except Exception:
+                pass
+        if lang:
+            return lang.upper()
+        return "Site Subtitle"
+
+    def _record_captured_subtitle_unlocked(
+        self,
+        url: str,
+        *,
+        label: str = "",
+        language: str = "",
+        fmt: str = "",
+        source: str = "network",
+        tab_id: int = -1,
+        page_url: str = "",
+        stream_url: str = "",
+        inline_content: str = "",
+        content_type: str = "",
+    ) -> dict[str, Any] | None:
+        """Store or enrich a Captured Subtitle scoped to its page/tab/stream."""
+        raw_url = str(url or "").strip()
+        if not raw_url:
+            return None
+        is_blob = raw_url.startswith("blob:")
+        if is_blob:
+            if not inline_content or len(inline_content) < 10 or len(inline_content) > 5 * 1024 * 1024:
+                return None
+            if "#xywh=" in inline_content[:4096]:
+                return None
+        else:
+            if not self._is_valid_http_url(raw_url) or _is_bridge_local_url(raw_url):
+                return None
+            if self._is_thumbnail_subtitle_url(raw_url):
+                return None
+
+        norm_page = self._normalize_page_scope_url(page_url)
+        norm_url = raw_url if is_blob else self._normalize_header_map_key(raw_url) or raw_url
+        if is_blob:
+            digest = hashlib.sha1(inline_content.encode("utf-8", errors="ignore")).hexdigest()[:12]
+            sub_id = hashlib.sha1(f"blob|{norm_page}|{digest}".encode("utf-8", errors="ignore")).hexdigest()[:16]
+        else:
+            sub_id = hashlib.sha1(norm_url.encode("utf-8", errors="ignore")).hexdigest()[:16]
+
+        norm_lang = self._normalize_sub_lang(language) or self._infer_subtitle_lang_from_url(raw_url)
+        resolved_fmt = fmt or self._infer_subtitle_format(raw_url, inline_content, content_type)
+        resolved_label = self._clean_subtitle_label(label, raw_url, norm_lang)
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+
+        for existing in captured_subtitles:
+            if existing.get("id") == sub_id or (not is_blob and existing.get("url") == raw_url):
+                # Enrich existing entry when DOM/HLS provides a cleaner label or language
+                if label and (existing.get("label") in {"Site Subtitle", (existing.get("language") or "").upper()} or existing.get("source") == "network"):
+                    existing["label"] = resolved_label
+                if norm_lang and not existing.get("language"):
+                    existing["language"] = norm_lang
+                if inline_content and not existing.get("inline_content"):
+                    existing["inline_content"] = inline_content
+                if norm_page and not existing.get("page_url"):
+                    existing["page_url"] = norm_page
+                if tab_id >= 0 and int(existing.get("tab_id", -1)) < 0:
+                    existing["tab_id"] = tab_id
+                if stream_url and not existing.get("stream_url"):
+                    existing["stream_url"] = stream_url
+                if resolved_fmt == "hls_vtt":
+                    existing["format"] = "hls_vtt"
+                existing["updated_at"] = now_iso
+                return existing
+
+        record: dict[str, Any] = {
+            "id": sub_id,
+            "url": raw_url,
+            "label": resolved_label,
+            "language": norm_lang,
+            "format": resolved_fmt,
+            "source": source,
+            "tab_id": int(tab_id) if isinstance(tab_id, int) else -1,
+            "page_url": norm_page,
+            "stream_url": str(stream_url or "").strip(),
+            "inline_content": inline_content if is_blob else "",
+            "updated_at": now_iso,
+        }
+        captured_subtitles.insert(0, record)
+        if len(captured_subtitles) > MAX_CAPTURED_SUBTITLES:
+            del captured_subtitles[MAX_CAPTURED_SUBTITLES:]
+        return record
+
+    def _get_active_captured_subtitles_unlocked(self) -> list[dict[str, Any]]:
+        """Return active-stream scoped Captured Subtitles sorted by user language preferences."""
+        active_page = self._normalize_page_scope_url(current_stream.get("page_url") or current_stream.get("referer") or "")
+        active_stream_url = str(current_stream.get("stream_url") or "").strip()
+        active_master_url = str(current_stream.get("hls_master_url") or "").strip()
+        active_tab_id = int(current_stream.get("tab_id") if current_stream.get("tab_id") is not None else -1)
+        if active_tab_id < 0:
+            active_tab_id = int(capture_active_state.get("tab_id") or -1)
+        active_sub_filename = str(current_stream.get("subtitle_filename") or "")
+
+        if not active_stream_url and not active_page and active_tab_id < 0:
+            return []
+
+        matched: list[dict[str, Any]] = []
+        for item in captured_subtitles:
+            item_page = item.get("page_url") or ""
+            item_stream = item.get("stream_url") or ""
+            item_tab = int(item.get("tab_id") if item.get("tab_id") is not None else -1)
+
+            stream_match = bool(item_stream and item_stream in {active_stream_url, active_master_url})
+            page_match = bool(active_page and item_page and item_page == active_page)
+            tab_match = bool(
+                active_tab_id >= 0
+                and item_tab == active_tab_id
+                and (not active_page or not item_page or item_page == active_page)
+            )
+            if stream_match or page_match or tab_match:
+                matched.append(item)
+
+        if not matched:
+            return []
+
+        preferred_langs: list[str] = []
+        if load_jimaku_api_key():
+            preferred_langs.append("ja")
+        for raw_lang in str(load_subdl_languages() or "").split(","):
+            code = self._normalize_sub_lang(raw_lang)
+            if code and code not in preferred_langs:
+                preferred_langs.append(code)
+
+        def sort_key(it: dict[str, Any]) -> tuple[int, str]:
+            lang = it.get("language") or ""
+            prio = preferred_langs.index(lang) if lang in preferred_langs else len(preferred_langs)
+            return (prio, (it.get("label") or "").lower())
+
+        matched.sort(key=sort_key)
+        return [
+            {
+                "id": it["id"],
+                "label": it["label"],
+                "language": it.get("language") or "",
+                "format": it.get("format") or "vtt",
+                "source": it.get("source") or "network",
+                "url": "" if str(it.get("url") or "").startswith("blob:") else it.get("url") or "",
+                "updated_at": it.get("updated_at"),
+                "active": bool(active_sub_filename and active_sub_filename == self._build_captured_subtitle_filename(it)),
+            }
+            for it in matched
+        ]
+
+    def _build_captured_subtitle_filename(self, item: dict[str, Any]) -> str:
+        """Build a clean subtitle filename from active stream metadata + track label."""
+        base_title = str(current_stream.get("display_title") or current_stream.get("title") or "").strip()
+        if base_title.lower() in {"", "untitled stream", "captured by bridge extension"}:
+            base_title = "Site Subtitle"
+        season = current_stream.get("season")
+        episode = current_stream.get("episode")
+        ep_tag = ""
+        if isinstance(season, int) and season > 0 and isinstance(episode, int) and episode > 0:
+            ep_tag = f" S{season:02d}E{episode:02d}"
+        elif isinstance(episode, int) and episode > 0:
+            ep_tag = f" EP{episode:02d}"
+        label = str(item.get("label") or item.get("language") or "").strip()
+        suffix = f" - {label}" if label and label.lower() != base_title.lower() else ""
+        fmt = (item.get("format") or "vtt").lower()
+        ext = ".srt" if fmt in {"srt", "ass", "ssa"} else ".vtt"
+        safe = re.sub(r'[\\/:*?"<>|]+', "_", f"{base_title}{ep_tag}{suffix}").strip(" ._")
+        return f"{safe or 'subtitle'}{ext}"
+
     def _handle_current_stream(self) -> None:
         """Handle GET `/current-stream` endpoint for dashboard polling."""
         stream_payload = self._public_stream_snapshot()
         stream_payload["episode"] = stream_payload.get("episode")
         stream_payload["season"] = stream_payload.get("season")
         stream_payload["detected_episode"] = stream_payload.get("detected_episode")
+        with STATE_LOCK:
+            active_captured_subs = self._get_active_captured_subtitles_unlocked()
         self._send_json(
             200,
             {
                 "status": "ok",
                 "has_stream": stream_payload.get("stream_url") is not None,
                 "stream": stream_payload,
+                "captured_subtitles": active_captured_subs,
                 "jimaku_active": getattr(sys, "modules", {}).get("server", lambda: None).__dict__.get("_jimaku_worker", None) is not None,
                 "playback_url": (
                     f"http://{HOST}:{PORT}/stream.m3u8"

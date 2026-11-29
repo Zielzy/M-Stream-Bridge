@@ -98,6 +98,7 @@ from core.state import (
     capture_active_state,
     capture_candidates,
     capture_tab_meta,
+    captured_subtitles,
     current_stream,
     manual_subtitle_candidates,
     manual_subtitle_pin,
@@ -1124,6 +1125,9 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
         if self.path == "/capture-request":
             self._handle_capture_request()
             return
+        if self.path == "/capture-subtitle":
+            self._handle_capture_subtitle()
+            return
         if self.path == "/set-subtitle":
             self._handle_set_subtitle()
             return
@@ -1147,6 +1151,12 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             return
         if self.path == "/api/subdl/manual-search":
             self._handle_subdl_manual_search()
+            return
+        if self.path == "/api/captured-subtitles/use":
+            self._handle_captured_subtitle_use()
+            return
+        if self.path == "/api/captured-subtitles/clear":
+            self._handle_captured_subtitle_clear()
             return
         if self.path == "/api/extract-audio":
             self._handle_extract_audio()
@@ -1497,6 +1507,144 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
         with STATE_LOCK:
             capture_candidates.clear()
         self._send_json(200, {"status": "ok"})
+
+    # -------------------------------------------------------------------------
+    # Captured Subtitle Handlers (Site-Provided Tracks)
+    # -------------------------------------------------------------------------
+
+    def _handle_capture_subtitle(self) -> None:
+        """Handle POST `/capture-subtitle` from browser extension (network, DOM <track>, HLS)."""
+        try:
+            data = self._read_json_body()
+        except Exception as exc:
+            self._send_json(400, {"status": "error", "message": str(exc)})
+            return
+
+        tracks = data.get("tracks") if isinstance(data.get("tracks"), list) else [data]
+        base_tab_id = self._capture_tab_id(data)
+        base_page_url = str(data.get("page_url") or data.get("pageUrl") or "").strip()
+        base_stream_url = str(data.get("stream_url") or "").strip()
+        stored = 0
+
+        with STATE_LOCK:
+            for item in tracks:
+                if not isinstance(item, dict):
+                    continue
+                rec = self._record_captured_subtitle_unlocked(
+                    str(item.get("url") or ""),
+                    label=str(item.get("label") or ""),
+                    language=str(item.get("language") or ""),
+                    fmt=str(item.get("format") or ""),
+                    source=str(item.get("source") or data.get("source") or "network"),
+                    tab_id=self._capture_tab_id(item) if ("tab_id" in item or "tabId" in item) else base_tab_id,
+                    page_url=str(item.get("page_url") or item.get("pageUrl") or base_page_url),
+                    stream_url=str(item.get("stream_url") or base_stream_url),
+                    inline_content=str(item.get("inline_content") or ""),
+                    content_type=str(item.get("content_type") or ""),
+                )
+                if rec:
+                    stored += 1
+
+        if stored:
+            self._log("INFO", f"captured subtitle stored | count={stored} | source={data.get('source', 'network')}")
+            self._send_json(200, {"status": "ok", "stored": stored})
+        else:
+            self._send_json(202, {"status": "ignored", "stored": 0})
+
+    def _fetch_text_with_stream_headers(self, url: str) -> str:
+        """Fetch subtitle text using single-source stream headers."""
+        headers = self._build_hls_upstream_headers(url) or self._build_direct_upstream_headers()
+        req = self._make_request(url, headers)
+        with self._urlopen(req, timeout=15) as resp:
+            raw = resp.read(5 * 1024 * 1024)
+        return raw.decode("utf-8-sig", errors="replace")
+
+    def _handle_captured_subtitle_use(self) -> None:
+        """Lazy-fetch (or unwrap inline blob), convert if needed, activate, and pin a Captured Subtitle."""
+        if self._reject_config_origin_if_needed():
+            return
+        try:
+            data = self._read_json_body()
+        except Exception as exc:
+            self._send_json(400, {"status": "error", "message": str(exc)}, allow_cors=False)
+            return
+
+        sub_id = str(data.get("id") or "").strip()
+        with STATE_LOCK:
+            candidate = next((dict(it) for it in captured_subtitles if it.get("id") == sub_id), None)
+            stream_key_before = _stream_key(current_stream.get("title"), current_stream.get("stream_url"))
+            filename = self._build_captured_subtitle_filename(candidate) if candidate else "subtitle.vtt"
+
+        if not candidate:
+            self._send_json(404, {"status": "error", "message": "Captured subtitle not found"}, allow_cors=False)
+            return
+        if not stream_key_before:
+            self._send_json(409, {"status": "error", "message": "No active stream"}, allow_cors=False)
+            return
+
+        sub_url = str(candidate.get("url") or "").strip()
+        raw_text = str(candidate.get("inline_content") or "")
+        if not raw_text:
+            try:
+                raw_text = self._fetch_text_with_stream_headers(sub_url)
+            except Exception as exc:
+                self._send_json(502, {"status": "error", "message": f"Failed to fetch subtitle: {exc}"}, allow_cors=False)
+                return
+
+        if "#xywh=" in raw_text[:4096]:
+            self._send_json(422, {"status": "error", "message": "Storyboard thumbnail VTT is not a subtitle"}, allow_cors=False)
+            return
+
+        final_text = raw_text.lstrip("\ufeff")
+        fmt = (candidate.get("format") or "").lower()
+        if "#EXTM3U" in final_text[:256]:
+            seg_urls = [
+                urllib.parse.urljoin(sub_url, line.strip())
+                for line in final_text.splitlines()
+                if line.strip() and not line.strip().startswith("#")
+            ][:500]  # ponytail: sequential segment fetch, parallelize with ThreadPoolExecutor if long playlists feel slow
+            chunks: list[str] = []
+            for seg_url in seg_urls:
+                try:
+                    chunks.append(self._fetch_text_with_stream_headers(seg_url))
+                except Exception:
+                    continue
+            final_text = self._stitch_hls_vtt(chunks)
+            if not filename.lower().endswith(".vtt"):
+                filename = re.sub(r"\.[^.]+$", ".vtt", filename)
+        elif fmt in {"ass", "ssa"} or "[Events]" in final_text[:4096]:
+            final_text = self._ass_to_srt(final_text)
+            if not filename.lower().endswith(".srt"):
+                filename = re.sub(r"\.[^.]+$", ".srt", filename)
+
+        if len(final_text.strip()) < 10:
+            self._send_json(422, {"status": "error", "message": "Subtitle payload is empty or unreadable"}, allow_cors=False)
+            return
+
+        subtitle_url = f"http://{HOST}:{PORT}/proxy-subtitle-srt"
+        with STATE_LOCK:
+            stream_key_now = _stream_key(current_stream.get("title"), current_stream.get("stream_url"))
+            if stream_key_now != stream_key_before:
+                self._send_json(409, {"status": "error", "message": "Active stream changed"}, allow_cors=False)
+                return
+            current_stream["subtitle_url"] = subtitle_url
+            current_stream["subtitle_filename"] = filename
+            current_stream["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            srt_store["content"] = final_text
+            srt_store["filename"] = filename
+            manual_subtitle_pin["stream_key"] = stream_key_now
+            manual_subtitle_pin["filename"] = filename
+
+        self._log("INFO", f"captured subtitle selected | filename={filename} | len={len(final_text)}")
+        self._send_json(200, {"status": "ok", "filename": filename, "subtitle_url": subtitle_url}, allow_cors=False)
+
+    def _handle_captured_subtitle_clear(self) -> None:
+        """Clear all Captured Subtitles from memory."""
+        if self._reject_config_origin_if_needed():
+            return
+        with STATE_LOCK:
+            captured_subtitles.clear()
+        self._send_json(200, {"status": "ok"}, allow_cors=False)
 
     def _public_manual_subtitle_candidate(self, candidate: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -2020,10 +2168,15 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
                     current_stream["user_agent"] = headers.get("user-agent")
                 current_stream["request_headers"] = headers
             current_stream["updated_at"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            cand_tab_id = int(candidate.get("tab_id") if candidate.get("tab_id") is not None else -1)
+            if cand_tab_id >= 0:
+                current_stream["tab_id"] = cand_tab_id
+            if candidate.get("page_url"):
+                current_stream["page_url"] = str(candidate.get("page_url"))
             capture_active_state.update({
                 "score": score,
                 "url_key": url_key,
-                "tab_id": int(candidate.get("tab_id") or -1),
+                "tab_id": cand_tab_id,
                 "updated_at": now,
             })
             return True
@@ -2280,6 +2433,7 @@ def run_server() -> None:
     print("  - POST /update-meta")
     print("  - POST /capture-event")
     print("  - POST /capture-request")
+    print("  - POST /capture-subtitle")
     print("  - GET  /api/current-stream")
     print("  - GET  /api/stream-duration")
     print("  - GET  /api/debug-episode")
@@ -2310,6 +2464,9 @@ def run_server() -> None:
     print("  - POST /api/jimaku/manual-clear")
     print("  [SubDL Subtitles]")
     print("  - POST /api/subdl/manual-search")
+    print("  [Captured Subtitles]")
+    print("  - POST /api/captured-subtitles/use")
+    print("  - POST /api/captured-subtitles/clear")
     print(f"Log level  : {LOG_LEVEL}")
     print(f"Map limit  : total={MAX_URL_HEADER_MAP}, per_host={MAX_URL_HEADER_MAP_PER_HOST}")
     print("=" * 72)
