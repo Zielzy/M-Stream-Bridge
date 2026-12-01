@@ -1,6 +1,6 @@
 // ==M-Stream Bridge==
 // @name        M-Stream Bridge
-// @version     3.3.0
+// @version     3.4.0
 // @author      Zielzy
 // @description Local bridge for non-DRM browser streams and Migaku Player.
 // @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -33,7 +33,7 @@ function updateThemeIcon(isDark) {
     }
 });
 
-const VERSION = "3.3.0", BRIDGE = window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:7000", $ = id => document.getElementById(id), logBox = $("logBox"), candidatesBox = $("candidatesBox"), manualResultsBox = $("manualResultsBox"), manualQuery = $("manualQuery");
+const VERSION = "3.4.0", BRIDGE = window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:7000", $ = id => document.getElementById(id), logBox = $("logBox"), candidatesBox = $("candidatesBox"), manualResultsBox = $("manualResultsBox"), manualQuery = $("manualQuery");
 
 let latestStream = null, toastTimer = null, logTotal = 0, manualQueryTouched = !1, candidatesRenderKey = "", logsFetchInFlight = !1, candidatesFetchInFlight = !1, streamFetchInFlight = !1, dashboardRefreshInFlight = !1, lastFetchedTitle = "", lastCoverUrl = "", lastBannerUrl = "";
 
@@ -595,6 +595,48 @@ async function saveKey() {
 
 const shutdownModal = document.getElementById("shutdownModal"), shutdownCancel = document.getElementById("shutdownCancel"), shutdownConfirm = document.getElementById("shutdownConfirm"), btnShutdown = $("btnShutdown");
 
+function toggleManualStreamOptions() {
+    const opts = $("manualStreamOptions"), btn = $("btnManualStreamOpts");
+    if (!opts) return;
+    const open = "none" === opts.style.display;
+    opts.style.display = open ? "grid" : "none", btn && (btn.classList.toggle("active", open), 
+    btn.setAttribute("aria-expanded", String(open)));
+}
+
+function setManualStreamFeedback(msg, type = "") {
+    const el = $("manualStreamFeedback");
+    el && (el.textContent = msg, el.className = "feedback" + (type ? " " + type : ""));
+}
+
+async function loadManualStream() {
+    const urlEl = $("manualStreamUrl"), titleEl = $("manualStreamTitle"), refEl = $("manualStreamReferer"), btn = $("btnLoadManualStream"), url = (urlEl?.value || "").trim();
+    if (url) {
+        btn && (btn.disabled = !0, btn.innerHTML = '<span class="spin"></span> Loading...'), 
+        setManualStreamFeedback("Probing stream URL...");
+        try {
+            const r = await fetch(BRIDGE + "/api/manual-stream", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json"
+                },
+                body: JSON.stringify({
+                    url: url,
+                    title: (titleEl?.value || "").trim(),
+                    referer: (refEl?.value || "").trim()
+                }),
+                cache: "no-store"
+            }), d = await r.json();
+            if (!r.ok) throw new Error(d.message || "HTTP " + r.status);
+            urlEl && (urlEl.value = ""), setManualStreamFeedback(`Loaded ${(d.stream_type || "stream").toUpperCase()}: ${d.title || "Manual Stream"}`, "ok"), 
+            toast("Stream URL loaded"), lastCapturedSubsKey = "", await Promise.all([ fetchStream(), fetchCandidates(), fetchLogs() ]);
+        } catch (e) {
+            setManualStreamFeedback(e.message || "Failed to load URL", "err");
+        } finally {
+            btn && (btn.disabled = !1, btn.textContent = "Load");
+        }
+    } else setManualStreamFeedback("Enter a stream URL first.", "err");
+}
+
 function isNewerVersion(candidate, current) {
     const parseVersion = value => {
         const [core, prerelease = ""] = String(value || "").trim().replace(/^v/i, "").split("-", 2), parts = core.split(".").slice(0, 3).map(token => Number.parseInt(token, 10) || 0);
@@ -615,7 +657,7 @@ async function checkUpdate() {
         });
         if (!resp.ok) return;
         const data = await resp.json();
-        if (data && data.version && isNewerVersion(data.version, "3.3.0")) {
+        if (data && data.version && isNewerVersion(data.version, "3.4.0")) {
             const el = $("toast");
             el && (el.innerHTML = `Update v${data.version} available! <a href="${data.download_url || "https://github.com/Zielzy/M-Stream-Bridge/releases/latest"}" target="_blank" style="color: #a78bfa; text-decoration: underline; font-weight: bold; margin-left: 8px;">Get it</a>`, 
             el.classList.add("show"), clearTimeout(toastTimer), toastTimer = setTimeout(() => el.classList.remove("show"), 12e3));
@@ -652,6 +694,11 @@ shutdownCancel && shutdownModal && shutdownCancel.addEventListener("click", () =
     }, 800);
 }), btnShutdown && shutdownModal && btnShutdown.addEventListener("click", () => {
     shutdownModal.style.display = "flex";
+}), [ "manualStreamUrl", "manualStreamTitle", "manualStreamReferer" ].forEach(id => {
+    const el = $(id);
+    el && el.addEventListener("keydown", e => {
+        "Enter" === e.key && (e.preventDefault(), loadManualStream());
+    });
 }), (async () => {
     await checkServer() && await Promise.all([ fetchStream(), fetchConfig(), fetchLogs(), fetchCandidates() ]), 
     syncOverviewLogHeight(), checkUpdate();

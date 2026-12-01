@@ -1,12 +1,12 @@
 # ==M-Stream Bridge==
 # @name        M-Stream Bridge
-# @version     3.3.0
+# @version     3.4.0
 # @author      Zielzy
 # @description Local bridge for non-DRM browser streams and Migaku Player.
 # @homepage    https://github.com/Zielzy/M-Stream-Bridge
 # ==/M-Stream Bridge==
 from __future__ import annotations
-BRIDGE_VERSION = '3.3.0'
+BRIDGE_VERSION = '3.4.0'
 import datetime
 import hashlib
 import http.server
@@ -830,6 +830,9 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
         if self.path == '/api/clear-candidates':
             self._handle_clear_candidates()
             return
+        if self.path == '/api/manual-stream':
+            self._handle_manual_stream()
+            return
         if self.path == '/api/jimaku/manual-search':
             self._handle_jimaku_manual_search()
             return
@@ -1132,6 +1135,117 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
         with STATE_LOCK:
             capture_candidates.clear()
         self._send_json(200, {'status': 'ok'})
+
+    def _probe_manual_stream(self, url: str, headers: dict[str, str]) -> tuple[str, str]:
+        probe_headers = dict(headers)
+        probe_headers['Range'] = 'bytes=0-511'
+        is_local = 'localhost' in url.lower() or '127.0.0.1' in url.lower()
+        with self._perform_urlopen(url, headers=probe_headers, timeout=10, stream=True, bypass_cffi=is_local) as resp:
+            content_type = str(resp.headers.get('Content-Type') or '').split(';')[0].strip().lower()
+            head = resp.read(512)
+        is_m3u8 = bool(head and head.lstrip().startswith(b'#EXTM3U')) or 'mpegurl' in content_type or '.m3u8' in url.lower()
+        if 'text/html' in content_type and (not is_m3u8):
+            raise ValueError('URL returned an HTML webpage, not a playable stream (.m3u8 / .mp4).')
+        return ('hls' if is_m3u8 else 'direct', content_type or self._guess_content_type(url))
+
+    def _handle_manual_stream(self) -> None:
+        if self._reject_config_origin_if_needed():
+            return
+        try:
+            data = self._read_json_body()
+        except Exception as exc:
+            self._send_json(400, {'status': 'error', 'message': str(exc)}, allow_cors=False)
+            return
+        raw_url = str(data.get('url') or '').strip()
+        raw_title = re.sub('\\s+', ' ', str(data.get('title') or '')).strip()
+        raw_referer = self._clean_url(data.get('referer') or '')
+        if raw_url.lower().startswith('magnet:') or re.search('\\.torrent(?:$|[?#])', raw_url, re.IGNORECASE):
+            self._send_json(400, {'status': 'error', 'message': 'Magnet/torrent links are not supported yet — paste an HTTP/HTTPS stream URL.'}, allow_cors=False)
+            return
+        url = self._normalize_url(raw_url)
+        if not self._is_valid_http_url(url) or _is_bridge_local_url(url):
+            self._send_json(400, {'status': 'error', 'message': 'Enter a valid HTTP/HTTPS stream URL.'}, allow_cors=False)
+            return
+        if _is_subtitle_like_url(url):
+            self._send_json(400, {'status': 'error', 'message': 'URL looks like a subtitle file, not a video stream.'}, allow_cors=False)
+            return
+        parsed_ref = urllib.parse.urlparse(raw_referer or url)
+        origin = f'{parsed_ref.scheme}://{parsed_ref.netloc}' if parsed_ref.scheme and parsed_ref.netloc else ''
+        ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+        headers: dict[str, str] = {'user-agent': ua, 'accept': '*/*'}
+        if raw_referer:
+            headers['referer'] = raw_referer
+        if origin:
+            headers['origin'] = origin
+        try:
+            stream_type, content_type = self._probe_manual_stream(url, headers)
+        except ValueError as exc:
+            self._send_json(422, {'status': 'error', 'message': str(exc)}, allow_cors=False)
+            return
+        except HTTPError as exc:
+            code = int(getattr(exc, 'code', 0) or 502)
+            if code in (401, 403):
+                msg = f'Blocked (HTTP {code}) — try setting Referer in Options, or use the extension if this site requires login cookies.'
+                self._send_json(403, {'status': 'error', 'message': msg}, allow_cors=False)
+            else:
+                self._send_json(502, {'status': 'error', 'message': f'Upstream returned HTTP {code}.'}, allow_cors=False)
+            return
+        except Exception as exc:
+            self._send_json(502, {'status': 'error', 'message': f'Failed to reach stream URL: {exc}'}, allow_cors=False)
+            return
+        resolved_title = raw_title
+        if not resolved_title:
+            try:
+                base = urllib.parse.unquote(urllib.parse.urlparse(url).path.rsplit('/', 1)[-1])
+                stem = re.sub('\\.(?:m3u8|mp4|webm|mkv|mov|m4v)$', '', base, flags=re.IGNORECASE).strip()
+                is_hash = bool(re.fullmatch('[0-9a-f]{12,}|[a-z0-9_-]{24,}', stem, re.IGNORECASE))
+                if stem and (not is_hash) and (stem.lower() not in {'master', 'index', 'playlist', 'video', 'stream', 'manifest'}):
+                    resolved_title = re.sub('[._-]+', ' ', stem).strip()[:100]
+            except Exception:
+                pass
+        if not resolved_title:
+            resolved_title = 'Manual Stream'
+        now_iso = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        url_key = self._normalize_header_map_key(url) or url
+        display_title = self._clean_display_title(resolved_title) or resolved_title
+        with STATE_LOCK:
+            current_stream.pop('ownership', None)
+            _clear_manual_pin_if_stream_changed_unlocked(resolved_title, url)
+            current_stream['stream_url'] = url
+            current_stream['stream_type'] = stream_type
+            current_stream['m3u8_url'] = url if stream_type == 'hls' else ''
+            current_stream['hls_master_url'] = url if stream_type == 'hls' else ''
+            current_stream['stream_source'] = 'manual_url'
+            current_stream['referer'] = raw_referer
+            current_stream['origin'] = origin
+            current_stream['cookie'] = ''
+            current_stream['user_agent'] = ua
+            current_stream['request_headers'] = dict(headers)
+            current_stream['url_header_map'] = {url: dict(headers), url_key: dict(headers)}
+            current_stream['page_url'] = ''
+            current_stream['tab_id'] = -1
+            current_stream['subtitle_url'] = ''
+            current_stream['subtitle_filename'] = ''
+            current_stream['title'] = resolved_title
+            current_stream['display_title'] = display_title
+            current_stream['title_candidates'] = [{'value': resolved_title, 'source': 'manual_url'}]
+            current_stream['title_source'] = 'user_override'
+            current_stream['title_updated_at'] = time.time()
+            current_stream['content_type'] = content_type
+            current_stream['episode'] = None
+            current_stream['season'] = None
+            current_stream['detected_episode'] = None
+            current_stream['updated_at'] = now_iso
+            current_stream.pop('tmdb', None)
+            if resolved_title != 'Manual Stream':
+                from services.tmdb_service import TMDBService
+                TMDBService.get_instance().request_artwork(current_stream)
+            capture_active_state.update({'score': 1000, 'url_key': url_key, 'tab_id': -1, 'updated_at': time.time()})
+        self._store_capture_candidate({'id': hashlib.sha1(url_key.encode('utf-8', errors='ignore')).hexdigest()[:16], 'url': url, 'url_key': url_key, 'stream_type': stream_type, 'title': resolved_title, 'display_title': display_title, 'title_candidates': [{'value': resolved_title, 'source': 'manual_url'}], 'page_url': raw_referer, 'source_host': self._capture_host(raw_referer or url), 'stream_host': self._capture_host(url), 'score': 1000, 'confidence': 100, 'headers': dict(headers), 'episode': None, 'season': None, 'tab_id': -1, 'updated_at': now_iso})
+        if stream_type == 'hls':
+            self._probe_hls_subtitles_async(url, headers)
+        self._log('INFO', f'[manual_url] stream loaded | type={stream_type} | title={resolved_title!r} | url={url[:120]}')
+        self._send_json(200, {'status': 'ok', 'stream_type': stream_type, 'title': display_title, 'stream_url': url}, allow_cors=False)
 
     def _handle_capture_subtitle(self) -> None:
         try:
@@ -1777,7 +1891,7 @@ def run_server() -> None:
         return
     print()
     print('=' * 72)
-    print('M-Stream Bridge v3.3.0')
+    print('M-Stream Bridge v3.4.0')
     print('=' * 72)
     try:
         from core.config import get_tmdb_endpoint
@@ -1807,6 +1921,7 @@ def run_server() -> None:
     print('  - GET  /api/candidates')
     print('  - POST /api/promote-candidate')
     print('  - POST /api/clear-candidates')
+    print('  - POST /api/manual-stream')
     print('  [Proxy API]')
     print('  - GET  /stream.m3u8')
     print('  - GET  /stream-direct')
