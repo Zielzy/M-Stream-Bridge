@@ -122,40 +122,66 @@
       <!-- HOME PANEL -->
       <div id="panel-home" style="height: 100%; display: flex; flex-direction: column; gap: 16px; min-height: 0;">
         <div class="dashboard-grid">
-          <!-- LEFT: Media Viewport (70% width) -->
-          <div class="media-viewport-card">
-            <!-- Blurred backdrop banner -->
-            <img id="mediaBackdrop" class="media-backdrop" src="" alt="" />
-            <div class="media-overlay"></div>
+          <!-- LEFT: Media Viewport & Manual Stream Column (60% width) -->
+          <div class="viewport-column">
+            <div class="media-viewport-card">
+              <!-- Blurred backdrop banner -->
+              <img id="mediaBackdrop" class="media-backdrop" src="" alt="" />
+              <div class="media-overlay"></div>
 
-            <div class="media-viewport-content">
-              <!-- Floating Cover Art -->
-              <div class="media-cover-container">
-                <div class="media-cover-placeholder" id="mediaCoverPlaceholder">M</div>
-                <img id="mediaCoverArt" class="media-cover-art" src="" alt="" />
-              </div>
-
-              <!-- Media Details -->
-              <div class="media-info">
-                <div class="media-status-tag">Active Stream</div>
-                <div class="media-title-large" id="heroTitle">No active stream yet</div>
-
-                <div class="media-meta-row">
-                  <span class="pill pill-hls" id="heroPill" style="display: none;">HLS</span>
-                  <span class="pill pill-season" id="heroSeason" style="display: none;">S-</span>
-                  <span class="pill pill-ep" id="heroEp" style="display: none;">EP-</span>
+              <div class="media-viewport-content">
+                <!-- Floating Cover Art -->
+                <div class="media-cover-container">
+                  <div class="media-cover-placeholder" id="mediaCoverPlaceholder">M</div>
+                  <img id="mediaCoverArt" class="media-cover-art" src="" alt="" />
                 </div>
 
-                <div class="media-actions-row">
-                  <div class="media-url-bar" onclick="copyUrl()" title="Click to copy URL" style="cursor: pointer;">
-                    <svg style="margin-right: 6px; flex-shrink: 0;" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                    </svg>
-                    <span class="media-url-text" id="heroUrl">-</span>
+                <!-- Media Details -->
+                <div class="media-info">
+                  <div class="media-status-tag">Active Stream</div>
+                  <div class="media-title-large" id="heroTitle">No active stream yet</div>
+
+                  <div class="media-meta-row">
+                    <span class="pill pill-hls" id="heroPill" style="display: none;">HLS</span>
+                    <span class="pill pill-season" id="heroSeason" style="display: none;">S-</span>
+                    <span class="pill pill-ep" id="heroEp" style="display: none;">EP-</span>
+                  </div>
+
+                  <div class="media-actions-row">
+                    <div class="media-url-bar" onclick="copyUrl()" title="Click to copy URL" style="cursor: pointer;">
+                      <svg style="margin-right: 6px; flex-shrink: 0;" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
+                        <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
+                      </svg>
+                      <span class="media-url-text" id="heroUrl">-</span>
+                    </div>
                   </div>
                 </div>
               </div>
+            </div>
+
+            <!-- Manual Stream Card (Load Stream URL) -->
+            <div class="track-card manual-stream-card">
+              <div class="log-head" style="margin-bottom: 10px; flex-shrink: 0;">
+                <span class="card-label">Load Stream URL</span>
+                <button type="button" class="btn-opts-toggle" id="btnManualStreamOpts" onclick="toggleManualStreamOptions()" aria-expanded="false">
+                  Options
+                </button>
+              </div>
+
+              <div class="manual-stream-row">
+                <input class="inp" type="url" id="manualStreamUrl" placeholder="Paste .m3u8, .mp4, or stream URL..." autocomplete="off" spellcheck="false" />
+                <button type="button" class="btn-save manual-stream-btn" id="btnLoadManualStream" onclick="loadManualStream()">
+                  Load
+                </button>
+              </div>
+
+              <div class="manual-stream-options" id="manualStreamOptions" style="display: none;">
+                <input class="inp" type="text" id="manualStreamTitle" placeholder="Title (optional)" autocomplete="off" spellcheck="false" />
+                <input class="inp" type="url" id="manualStreamReferer" placeholder="Referer URL (optional, for 403)" autocomplete="off" spellcheck="false" />
+              </div>
+
+              <div class="feedback" id="manualStreamFeedback" style="margin-top: 6px; min-height: 0;"></div>
             </div>
           </div>
 

@@ -1233,6 +1233,93 @@ if (btnShutdown && shutdownModal) {
   });
 }
 
+/**
+ * Toggles optional Title & Referer fields inside the Load Stream URL card.
+ */
+function toggleManualStreamOptions() {
+  const opts = $("manualStreamOptions");
+  const btn = $("btnManualStreamOpts");
+  if (!opts) return;
+  const open = opts.style.display === "none";
+  opts.style.display = open ? "grid" : "none";
+  if (btn) {
+    btn.classList.toggle("active", open);
+    btn.setAttribute("aria-expanded", String(open));
+  }
+}
+
+/**
+ * Sets inline feedback for the Load Stream URL card.
+ * @param {string} msg - Feedback message.
+ * @param {string} type - Status modifier ("ok" | "err" | "").
+ */
+function setManualStreamFeedback(msg, type = "") {
+  const el = $("manualStreamFeedback");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = "feedback" + (type ? " " + type : "");
+}
+
+/**
+ * Probes and activates a user-pasted HTTP/HTTPS media stream URL.
+ */
+async function loadManualStream() {
+  const urlEl = $("manualStreamUrl");
+  const titleEl = $("manualStreamTitle");
+  const refEl = $("manualStreamReferer");
+  const btn = $("btnLoadManualStream");
+  const url = (urlEl?.value || "").trim();
+  if (!url) {
+    setManualStreamFeedback("Enter a stream URL first.", "err");
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.innerHTML = `<span class="spin"></span> Loading...`;
+  }
+  setManualStreamFeedback("Probing stream URL...");
+
+  try {
+    const r = await fetch(BRIDGE + "/api/manual-stream", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        url,
+        title: (titleEl?.value || "").trim(),
+        referer: (refEl?.value || "").trim(),
+      }),
+      cache: "no-store",
+    });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.message || "HTTP " + r.status);
+    if (urlEl) urlEl.value = "";
+    setManualStreamFeedback(`Loaded ${(d.stream_type || "stream").toUpperCase()}: ${d.title || "Manual Stream"}`, "ok");
+    toast("Stream URL loaded");
+    lastCapturedSubsKey = "";
+    await Promise.all([fetchStream(), fetchCandidates(), fetchLogs()]);
+  } catch (e) {
+    setManualStreamFeedback(e.message || "Failed to load URL", "err");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "Load";
+    }
+  }
+}
+
+["manualStreamUrl", "manualStreamTitle", "manualStreamReferer"].forEach((id) => {
+  const el = $(id);
+  if (el) {
+    el.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        void loadManualStream();
+      }
+    });
+  }
+});
+
 // ==========================================================================
 // 11. Application Version & Update Checker
 // ==========================================================================
