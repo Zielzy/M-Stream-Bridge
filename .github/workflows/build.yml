@@ -138,7 +138,7 @@ jobs:
         if gh release view "$TAG" >/dev/null 2>&1; then
           gh release upload "$TAG" "$ZIP_PATH" --clobber
         else
-          ARGS=(release create "$TAG" "$ZIP_PATH" --target main --title "M-Stream Bridge ${TAG}")
+          ARGS=(release create "$TAG" "$ZIP_PATH" --target main --title "${TAG}")
           if [ "$IS_DRAFT" = "true" ]; then
             ARGS+=(--draft)
           fi
