@@ -2,6 +2,22 @@ name: Build Windows
 
 on:
   workflow_dispatch:
+    inputs:
+      release_to_main:
+        description: "Fast-forward merge dev into main and create GitHub Release"
+        type: boolean
+        default: false
+      draft_release:
+        description: "Create GitHub Release as Draft (uncheck to publish immediately)"
+        type: boolean
+        default: true
+      release_notes:
+        description: "Optional custom release notes (leave blank to auto-generate)"
+        type: string
+        default: ""
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -11,6 +27,8 @@ jobs:
     steps:
     - name: Checkout Code
       uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
 
     - name: Set up Python
       uses: actions/setup-python@v5
@@ -85,9 +103,49 @@ jobs:
         cp -r dist/extension "$TARGET_DIR/"
         cp dist/migaku-player-snippet.js "$TARGET_DIR/"
 
+        # 4. Create distributable ZIP archive
+        python -c "import shutil; shutil.make_archive('release_staging/M-Stream-Bridge-v${{ env.VERSION }}-Windows', 'zip', 'release_staging', 'M-Stream-Bridge-v${{ env.VERSION }}-Windows')"
+
     - name: Upload Artifact
       uses: actions/upload-artifact@v4
       with:
         name: M-Stream-Bridge-v${{ env.VERSION }}-Windows
         path: release_staging/M-Stream-Bridge-v${{ env.VERSION }}-Windows/
         retention-days: 7
+
+    - name: Merge to main and Create GitHub Release
+      if: ${{ inputs.release_to_main }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        CUSTOM_NOTES: ${{ inputs.release_notes }}
+        IS_DRAFT: ${{ inputs.draft_release }}
+      run: |
+        set -euo pipefail
+        TAG="v${{ env.VERSION }}"
+        ZIP_PATH="release_staging/M-Stream-Bridge-${TAG}-Windows.zip"
+
+        # Fast-forward main to the built commit when triggered from dev (without touching dirty dist/ working tree)
+        if [ "${{ github.ref_name }}" != "main" ]; then
+          git fetch origin main
+          if ! git merge-base --is-ancestor origin/main "${{ github.sha }}"; then
+            echo "Error: origin/main is not an ancestor of ${{ github.sha }} (cannot fast-forward)."
+            exit 1
+          fi
+          git push origin "${{ github.sha }}:refs/heads/main"
+        fi
+
+        if gh release view "$TAG" >/dev/null 2>&1; then
+          gh release upload "$TAG" "$ZIP_PATH" --clobber
+        else
+          ARGS=(release create "$TAG" "$ZIP_PATH" --target main --title "M-Stream Bridge ${TAG}")
+          if [ "$IS_DRAFT" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+          if [ -n "$CUSTOM_NOTES" ]; then
+            ARGS+=(--notes "$CUSTOM_NOTES")
+          else
+            ARGS+=(--generate-notes)
+          fi
+          gh "${ARGS[@]}"
+        fi
