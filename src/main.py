@@ -687,21 +687,31 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             or re.search(r"(1080p|720p|480p|360p|itag=)", lowered) is not None
         )
 
-    def _is_hls_master_url(self, url: str) -> bool:
+    def _is_hls_variant_url(self, url: str) -> bool:
         lowered = (url or "").lower()
         if ".m3u8" not in lowered:
             return False
-        return re.search(r"(^|/)(master|index|playlist|manifest|.*-hls)[^/]*\.m3u8(?:[?#]|$)", lowered) is not None
-
-    def _is_hls_variant_url(self, url: str) -> bool:
-        lowered = (url or "").lower()
-        if ".m3u8" not in lowered or self._is_hls_master_url(lowered):
-            return False
+        if re.search(r"(?:^|[/_-])(?:f|v|a)\d+(?:[-_](?:f|v|a)\d+)*\.m3u8(?:[?#]|$)", lowered):
+            return True
         if re.search(r"(?:^|[/._-])(?:1080|720|480|360|2160|4k|[0-9]{5,})(?:p)?[/._-]?[^/]*\.m3u8(?:[?#]|$)", lowered):
             return True
         if re.search(r"(?:^|[/._-])(?:video|rendition|variant|stream|chunklist|audio)[/._-]?[^/]*\.m3u8(?:[?#]|$)", lowered):
             return True
         return False
+
+    def _is_hls_master_url(self, url: str) -> bool:
+        lowered = (url or "").lower()
+        if ".m3u8" not in lowered or self._is_hls_variant_url(lowered):
+            return False
+        return re.search(r"(^|/)(?:(?:master|manifest|.*-hls)[^/]*|(?:index|playlist))\.m3u8(?:[?#]|$)", lowered) is not None
+
+    def _should_keep_existing_hls_master(self, existing_master_url: str, incoming_url: str) -> bool:
+        return (
+            bool(existing_master_url)
+            and self._is_hls_master_url(existing_master_url)
+            and not self._is_hls_master_url(incoming_url)
+            and self._same_hls_session(existing_master_url, incoming_url)
+        )
 
     def _hls_session_key(self, url: str) -> str:
         normalized = self._normalize_url(url)
@@ -2276,9 +2286,7 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             if (
                 not forced
                 and stream_type == "hls"
-                and self._is_hls_variant_url(url)
-                and self._is_hls_master_url(existing_master_url)
-                and self._same_hls_session(existing_master_url, url)
+                and self._should_keep_existing_hls_master(existing_master_url, url)
             ):
                 return False
             is_same_stream = url_key == current_key
@@ -2381,9 +2389,7 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             existing_master_url = self._normalize_url(current_stream.get("hls_master_url") or current_stream.get("stream_url") or "")
             if (
                 stream_type == "hls"
-                and self._is_hls_variant_url(url)
-                and self._is_hls_master_url(existing_master_url)
-                and self._same_hls_session(existing_master_url, url)
+                and self._should_keep_existing_hls_master(existing_master_url, url)
             ):
                 return False
             should_promote = (

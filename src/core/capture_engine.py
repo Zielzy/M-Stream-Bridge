@@ -671,9 +671,7 @@ class CaptureEngineMixin:
             existing_master_url = self._normalize_url(current_stream.get("hls_master_url") or current_stream.get("stream_url") or "")
             keep_existing_master = (
                 stream_type == "hls"
-                and self._is_hls_variant_url(resolved_stream_url)
-                and self._is_hls_master_url(existing_master_url)
-                and self._same_hls_session(existing_master_url, resolved_stream_url)
+                and self._should_keep_existing_hls_master(existing_master_url, resolved_stream_url)
             )
 
             active_tab_id = capture_active_state.get("tab_id", -1)

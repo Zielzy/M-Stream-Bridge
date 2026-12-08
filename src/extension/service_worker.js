@@ -347,19 +347,19 @@ function isPrimaryHlsUrl(url) {
   return true;
 }
 
-function isHlsMasterUrl(url) {
-  const lowered = String(url || "").toLowerCase();
-  if (!lowered.includes(".m3u8")) return false;
-  return /(^|\/)(master|index|playlist|manifest)[^/]*\.m3u8(?:[?#]|$)/i.test(lowered);
-}
-
 function isLikelyHlsVariantUrl(url) {
   const lowered = String(url || "").toLowerCase();
   if (!lowered.includes(".m3u8")) return false;
-  if (isHlsMasterUrl(lowered)) return false;
+  if (/(?:^|[/_-])(?:f|v|a)\d+(?:[-_](?:f|v|a)\d+)*\.m3u8(?:[?#]|$)/i.test(lowered)) return true;
   if (/(?:^|[\/._-])(?:1080|720|480|360|2160|4k|[0-9]{5,})(?:p)?[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered)) return true;
-  if (/(?:^|[\/._-])(?:video|rendition|variant)[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered)) return true;
+  if (/(?:^|[\/._-])(?:video|rendition|variant|stream|chunklist|audio)[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered)) return true;
   return false;
+}
+
+function isHlsMasterUrl(url) {
+  const lowered = String(url || "").toLowerCase();
+  if (!lowered.includes(".m3u8") || isLikelyHlsVariantUrl(lowered)) return false;
+  return /(^|\/)(?:(?:master|manifest)[^/]*|(?:index|playlist))\.m3u8(?:[?#]|$)/i.test(lowered);
 }
 
 function hlsSessionKey(url) {
@@ -694,7 +694,7 @@ function findRecentHlsMasterForTab(tabId, url) {
 }
 
 function shouldDeferHlsVariantToMaster(tabId, url) {
-  return isLikelyHlsVariantUrl(url) && Boolean(findRecentHlsMasterForTab(tabId, url));
+  return !isHlsMasterUrl(url) && Boolean(findRecentHlsMasterForTab(tabId, url));
 }
 
 function hasRecentHlsCandidateForTab(tabId) {
