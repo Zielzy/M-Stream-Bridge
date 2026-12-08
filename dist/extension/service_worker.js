@@ -1,6 +1,6 @@
 // ==M-Stream Bridge==
 // @name        M-Stream Bridge
-// @version     3.4.0
+// @version     3.4.1
 // @author      Zielzy
 // @description Local bridge for non-DRM browser streams and Migaku Player.
 // @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -149,14 +149,14 @@ function isPrimaryHlsUrl(url) {
     return !(!hasM3u8 && !hasHlsPath) && (!isLikelyAudioHlsUrl(lowered) && (!isSubtitleLikeUrl(lowered) && (!/(seg-\d+|chunk|fragment)/i.test(lowered) && (!hasM3u8 || !/(encryption\.key|\/key\.|\.ts(\?|&|$)|\.m4s(\?|&|$)|\.jpg(\?|&|$)|\.html(\?|&|$))/i.test(lowered)))));
 }
 
-function isHlsMasterUrl(url) {
-    const lowered = String(url || "").toLowerCase();
-    return !!lowered.includes(".m3u8") && /(^|\/)(master|index|playlist|manifest)[^/]*\.m3u8(?:[?#]|$)/i.test(lowered);
-}
-
 function isLikelyHlsVariantUrl(url) {
     const lowered = String(url || "").toLowerCase();
-    return !!lowered.includes(".m3u8") && (!isHlsMasterUrl(lowered) && (!!/(?:^|[\/._-])(?:1080|720|480|360|2160|4k|[0-9]{5,})(?:p)?[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered) || !!/(?:^|[\/._-])(?:video|rendition|variant)[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered)));
+    return !!lowered.includes(".m3u8") && (!!/(?:^|[/_-])(?:f|v|a)\d+(?:[-_](?:f|v|a)\d+)*\.m3u8(?:[?#]|$)/i.test(lowered) || (!!/(?:^|[\/._-])(?:1080|720|480|360|2160|4k|[0-9]{5,})(?:p)?[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered) || !!/(?:^|[\/._-])(?:video|rendition|variant|stream|chunklist|audio)[\/._-]?[^/]*\.m3u8(?:[?#]|$)/i.test(lowered)));
+}
+
+function isHlsMasterUrl(url) {
+    const lowered = String(url || "").toLowerCase();
+    return !(!lowered.includes(".m3u8") || isLikelyHlsVariantUrl(lowered)) && /(^|\/)(?:(?:master|manifest)[^/]*|(?:index|playlist))\.m3u8(?:[?#]|$)/i.test(lowered);
 }
 
 function hlsSessionKey(url) {
@@ -382,7 +382,7 @@ function findRecentHlsMasterForTab(tabId, url) {
 }
 
 function shouldDeferHlsVariantToMaster(tabId, url) {
-    return isLikelyHlsVariantUrl(url) && Boolean(findRecentHlsMasterForTab(tabId, url));
+    return !isHlsMasterUrl(url) && Boolean(findRecentHlsMasterForTab(tabId, url));
 }
 
 function hasRecentHlsCandidateForTab(tabId) {
@@ -740,7 +740,7 @@ function isNewerVersion(candidate, current) {
 
 async function checkUpstreamUpdate() {
     try {
-        const currentVersion = chrome.runtime.getManifest()?.version || "3.4.0", cached = await chrome.storage.local.get([ "upstreamVersion", "downloadUrl", "lastUpdateCheck" ]), now = Date.now();
+        const currentVersion = chrome.runtime.getManifest()?.version || "3.4.1", cached = await chrome.storage.local.get([ "upstreamVersion", "downloadUrl", "lastUpdateCheck" ]), now = Date.now();
         let version = cached?.upstreamVersion;
         if (!version || now - (cached?.lastUpdateCheck || 0) > 432e5) {
             const resp = await fetch("https://raw.githubusercontent.com/Zielzy/M-Stream-Bridge/main/index.min.json", {
@@ -862,7 +862,7 @@ chrome.storage.local.get({
 }, {
     urls: [ "<all_urls>" ]
 }, [ "responseHeaders", "extraHeaders" ]), chrome.runtime.onInstalled.addListener(() => {
-    logInfo("installed", "v3.4.0"), checkUpstreamUpdate();
+    logInfo("installed", "v3.4.1"), checkUpstreamUpdate();
 }), chrome.runtime.onStartup.addListener(() => {
     checkUpstreamUpdate();
 }), chrome.tabs.onActivated.addListener(async activeInfo => {

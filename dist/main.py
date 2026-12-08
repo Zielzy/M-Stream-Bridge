@@ -1,12 +1,12 @@
 # ==M-Stream Bridge==
 # @name        M-Stream Bridge
-# @version     3.4.0
+# @version     3.4.1
 # @author      Zielzy
 # @description Local bridge for non-DRM browser streams and Migaku Player.
 # @homepage    https://github.com/Zielzy/M-Stream-Bridge
 # ==/M-Stream Bridge==
 from __future__ import annotations
-BRIDGE_VERSION = '3.4.0'
+BRIDGE_VERSION = '3.4.1'
 import datetime
 import hashlib
 import http.server
@@ -438,21 +438,26 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             return False
         return re.search('(^|[/_-])video([/_-]|\\d|$)|/video/', lowered) is not None or re.search('(1080p|720p|480p|360p|itag=)', lowered) is not None
 
-    def _is_hls_master_url(self, url: str) -> bool:
+    def _is_hls_variant_url(self, url: str) -> bool:
         lowered = (url or '').lower()
         if '.m3u8' not in lowered:
             return False
-        return re.search('(^|/)(master|index|playlist|manifest|.*-hls)[^/]*\\.m3u8(?:[?#]|$)', lowered) is not None
-
-    def _is_hls_variant_url(self, url: str) -> bool:
-        lowered = (url or '').lower()
-        if '.m3u8' not in lowered or self._is_hls_master_url(lowered):
-            return False
+        if re.search('(?:^|[/_-])(?:f|v|a)\\d+(?:[-_](?:f|v|a)\\d+)*\\.m3u8(?:[?#]|$)', lowered):
+            return True
         if re.search('(?:^|[/._-])(?:1080|720|480|360|2160|4k|[0-9]{5,})(?:p)?[/._-]?[^/]*\\.m3u8(?:[?#]|$)', lowered):
             return True
         if re.search('(?:^|[/._-])(?:video|rendition|variant|stream|chunklist|audio)[/._-]?[^/]*\\.m3u8(?:[?#]|$)', lowered):
             return True
         return False
+
+    def _is_hls_master_url(self, url: str) -> bool:
+        lowered = (url or '').lower()
+        if '.m3u8' not in lowered or self._is_hls_variant_url(lowered):
+            return False
+        return re.search('(^|/)(?:(?:master|manifest|.*-hls)[^/]*|(?:index|playlist))\\.m3u8(?:[?#]|$)', lowered) is not None
+
+    def _should_keep_existing_hls_master(self, existing_master_url: str, incoming_url: str) -> bool:
+        return bool(existing_master_url) and self._is_hls_master_url(existing_master_url) and (not self._is_hls_master_url(incoming_url)) and self._same_hls_session(existing_master_url, incoming_url)
 
     def _hls_session_key(self, url: str) -> str:
         normalized = self._normalize_url(url)
@@ -1670,7 +1675,7 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             current_key = str(capture_active_state.get('url_key') or '')
             current_age = now - float(capture_active_state.get('updated_at') or 0)
             existing_master_url = self._normalize_url(current_stream.get('hls_master_url') or current_stream.get('stream_url') or '')
-            if not forced and stream_type == 'hls' and self._is_hls_variant_url(url) and self._is_hls_master_url(existing_master_url) and self._same_hls_session(existing_master_url, url):
+            if not forced and stream_type == 'hls' and self._should_keep_existing_hls_master(existing_master_url, url):
                 return False
             is_same_stream = url_key == current_key
             should_promote = forced or is_same_stream or (confidence >= 60 and score >= 700 and (not current_stream.get('stream_url') or score >= current_score or current_age > 8))
@@ -1754,7 +1759,7 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
             current_key = str(capture_active_state.get('url_key') or '')
             current_age = now - float(capture_active_state.get('updated_at') or 0)
             existing_master_url = self._normalize_url(current_stream.get('hls_master_url') or current_stream.get('stream_url') or '')
-            if stream_type == 'hls' and self._is_hls_variant_url(url) and self._is_hls_master_url(existing_master_url) and self._same_hls_session(existing_master_url, url):
+            if stream_type == 'hls' and self._should_keep_existing_hls_master(existing_master_url, url):
                 return False
             should_promote = not current_stream.get('stream_url') or score >= current_score or url_key == current_key or (current_age > 8)
             if not should_promote:
@@ -1891,7 +1896,7 @@ def run_server() -> None:
         return
     print()
     print('=' * 72)
-    print('M-Stream Bridge v3.4.0')
+    print('M-Stream Bridge v3.4.1')
     print('=' * 72)
     try:
         from core.config import get_tmdb_endpoint

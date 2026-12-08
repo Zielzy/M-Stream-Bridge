@@ -1,6 +1,6 @@
 # ==M-Stream Bridge==
 # @name        M-Stream Bridge
-# @version     3.4.0
+# @version     3.4.1
 # @author      Zielzy
 # @description Local bridge for non-DRM browser streams and Migaku Player.
 # @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -433,7 +433,7 @@ class CaptureEngineMixin:
                         self._send_json(202, {'status': 'ignored', 'message': 'stream is protected by ownership'})
                         return
             existing_master_url = self._normalize_url(current_stream.get('hls_master_url') or current_stream.get('stream_url') or '')
-            keep_existing_master = stream_type == 'hls' and self._is_hls_variant_url(resolved_stream_url) and self._is_hls_master_url(existing_master_url) and self._same_hls_session(existing_master_url, resolved_stream_url)
+            keep_existing_master = stream_type == 'hls' and self._should_keep_existing_hls_master(existing_master_url, resolved_stream_url)
             active_tab_id = capture_active_state.get('tab_id', -1)
             is_new_tab = tab_id != -1 and active_tab_id != -1 and (tab_id != active_tab_id)
             is_new_stream = not keep_existing_master and (not self._same_hls_session(resolved_stream_url, current_stream.get('stream_url') or ''))
