@@ -1773,10 +1773,16 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
                 except Exception:
                     continue
             final_text = self._stitch_hls_vtt(chunks)
-            if not filename.lower().endswith(".vtt"):
-                filename = re.sub(r"\.[^.]+$", ".vtt", filename)
+            if final_text:
+                final_text = self._vtt_to_srt(final_text)
+            if not filename.lower().endswith(".srt"):
+                filename = re.sub(r"\.[^.]+$", ".srt", filename)
         elif fmt in {"ass", "ssa"} or "[Events]" in final_text[:4096]:
             final_text = self._ass_to_srt(final_text)
+            if not filename.lower().endswith(".srt"):
+                filename = re.sub(r"\.[^.]+$", ".srt", filename)
+        elif fmt == "vtt" or final_text.lstrip().upper().startswith("WEBVTT"):
+            final_text = self._vtt_to_srt(final_text)
             if not filename.lower().endswith(".srt"):
                 filename = re.sub(r"\.[^.]+$", ".srt", filename)
 
