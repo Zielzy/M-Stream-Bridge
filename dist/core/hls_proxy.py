@@ -1,6 +1,6 @@
 # ==M-Stream Bridge==
 # @name        M-Stream Bridge
-# @version     3.4.1
+# @version     3.4.2
 # @author      Zielzy
 # @description Local bridge for non-DRM browser streams and Migaku Player.
 # @homepage    https://github.com/Zielzy/M-Stream-Bridge
@@ -257,6 +257,40 @@ class HlsProxyMixin:
                 cues.append((start[0], start[1], end[1], cleaned))
         cues.sort(key=lambda c: c[0])
         return '\n\n'.join((f'{idx}\n{s} --> {e}\n{body}' for idx, (_, s, e, body) in enumerate(cues, 1))) + ('\n' if cues else '')
+
+    @staticmethod
+    def _vtt_to_srt(text: str) -> str:
+
+        def _ts(val: str) -> str | None:
+            m = re.match('^\\s*(?:(\\d{1,3}):)?(\\d{1,2}):(\\d{1,2})[.,](\\d{1,3})\\s*$', val)
+            if not m:
+                return None
+            h = int(m.group(1) or 0)
+            mn, s = (int(m.group(2)), int(m.group(3)))
+            ms = int(m.group(4).ljust(3, '0')[:3])
+            return f'{h:02d}:{mn:02d}:{s:02d},{ms:03d}'
+        cleaned = re.sub('[\\ufeff\\u200e\\u200f\\u202a-\\u202e\\u2066-\\u2069]', '', text or '')
+        cleaned = cleaned.replace('\r\n', '\n').replace('\r', '\n')
+        cues: list[str] = []
+        for raw_block in re.split('\\n{2,}', cleaned):
+            lines = [ln.strip() for ln in raw_block.split('\n') if ln.strip()]
+            if not lines:
+                continue
+            head_upper = lines[0].upper()
+            if head_upper.startswith(('WEBVTT', 'NOTE', 'STYLE', 'REGION', 'X-TIMESTAMP-MAP')):
+                continue
+            ts_idx = next((i for i, ln in enumerate(lines) if '-->' in ln), -1)
+            if ts_idx < 0 or ts_idx + 1 >= len(lines):
+                continue
+            left, right = lines[ts_idx].split('-->', 1)
+            start = _ts(left)
+            end = _ts(right.strip().split()[0] if right.strip() else '')
+            if not start or not end:
+                continue
+            body = re.sub('</?(?:c|v|b|i|u|ruby|rt|lang)[^>]*>|<\\d{1,2}:\\d{2}[^>]*>', '', '\n'.join(lines[ts_idx + 1:])).strip()
+            if body:
+                cues.append(f'{len(cues) + 1}\n{start} --> {end}\n{body}')
+        return '\n\n'.join(cues) + ('\n' if cues else '')
 
     def _rewrite_media_playlist(self, content: str, base_url: str) -> str:
         rewritten_lines: list[str] = []

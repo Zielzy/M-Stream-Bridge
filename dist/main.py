@@ -1,12 +1,12 @@
 # ==M-Stream Bridge==
 # @name        M-Stream Bridge
-# @version     3.4.1
+# @version     3.4.2
 # @author      Zielzy
 # @description Local bridge for non-DRM browser streams and Migaku Player.
 # @homepage    https://github.com/Zielzy/M-Stream-Bridge
 # ==/M-Stream Bridge==
 from __future__ import annotations
-BRIDGE_VERSION = '3.4.1'
+BRIDGE_VERSION = '3.4.2'
 import datetime
 import hashlib
 import http.server
@@ -1324,10 +1324,16 @@ class BridgeProxyHandler(http.server.BaseHTTPRequestHandler, CaptureEngineMixin,
                 except Exception:
                     continue
             final_text = self._stitch_hls_vtt(chunks)
-            if not filename.lower().endswith('.vtt'):
-                filename = re.sub('\\.[^.]+$', '.vtt', filename)
+            if final_text:
+                final_text = self._vtt_to_srt(final_text)
+            if not filename.lower().endswith('.srt'):
+                filename = re.sub('\\.[^.]+$', '.srt', filename)
         elif fmt in {'ass', 'ssa'} or '[Events]' in final_text[:4096]:
             final_text = self._ass_to_srt(final_text)
+            if not filename.lower().endswith('.srt'):
+                filename = re.sub('\\.[^.]+$', '.srt', filename)
+        elif fmt == 'vtt' or final_text.lstrip().upper().startswith('WEBVTT'):
+            final_text = self._vtt_to_srt(final_text)
             if not filename.lower().endswith('.srt'):
                 filename = re.sub('\\.[^.]+$', '.srt', filename)
         if len(final_text.strip()) < 10:
@@ -1896,7 +1902,7 @@ def run_server() -> None:
         return
     print()
     print('=' * 72)
-    print('M-Stream Bridge v3.4.1')
+    print('M-Stream Bridge v3.4.2')
     print('=' * 72)
     try:
         from core.config import get_tmdb_endpoint
